@@ -32,8 +32,8 @@ public sealed class WindowManager(RpcServer rpc, ILogger<WindowManager> logger)
         Material = material;
         OnUi(() =>
         {
-            if (_main is not null) WindowMaterial.Apply(_main.WindowHandle, material);
-            foreach (var w in _children.Values) WindowMaterial.Apply(w.WindowHandle, material);
+            if (_main is not null) ApplyMaterial(_main);
+            foreach (var w in _children.Values) ApplyMaterial(w);
         });
     }
 
@@ -140,10 +140,25 @@ public sealed class WindowManager(RpcServer rpc, ILogger<WindowManager> logger)
             // navigator.clipboard (paste/copy in the terminal) needs this in WebKitGTK/WebView2.
             .SetJavascriptClipboardAccessEnabled(true);
         if (!string.IsNullOrEmpty(iconFile) && File.Exists(iconFile)) w.SetIconFile(iconFile);
-        w.WindowCreated += (_, _) => WindowMaterial.Apply(w.WindowHandle, Material);
-        w.WindowMaximized += (_, _) => WindowMaterial.Apply(w.WindowHandle, Material);
-        w.WindowRestored += (_, _) => WindowMaterial.Apply(w.WindowHandle, Material);
+        w.WindowCreated += (_, _) => ApplyMaterial(w);
+        w.WindowMaximized += (_, _) => ApplyMaterial(w);
+        w.WindowRestored += (_, _) => ApplyMaterial(w);
         return w;
+    }
+
+    private void ApplyMaterial(PhotinoWindow w)
+    {
+        // WindowHandle throws on non-Windows platforms.
+        if (!WindowMaterial.Supported) return;
+        try
+        {
+            WindowMaterial.Apply(w.WindowHandle, Material);
+        }
+        catch (ApplicationException)
+        {
+            // Photino raises Restored/Maximized while the native window is still being created;
+            // WindowCreated applies the material once the handle exists.
+        }
     }
 
     private void OnUi(Action action)

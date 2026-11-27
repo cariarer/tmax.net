@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix crash on startup on Windows ("The Photino window is not initialized yet") when the window raised a restore event before its native handle existed
+
 ## 0.1.0 (2026-11-27)
 
 First version of tmax.net, the .NET 10 + React port of tmax.
