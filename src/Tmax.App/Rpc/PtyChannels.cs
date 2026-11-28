@@ -35,7 +35,7 @@ public static class PtyChannels
         rpc.Handle(Write, (args, ct) =>
         {
             var id = args.Get<string>(0);
-            if (kitchen.IsKitchenStartPending(id))
+            if (kitchen.IsTerminalStartPending(id))
                 return Task.FromException(new InvalidOperationException("The kitchen terminal is not ready for input."));
             return pty.WriteAsync(id, args.Get<string>(1), ct);
         });

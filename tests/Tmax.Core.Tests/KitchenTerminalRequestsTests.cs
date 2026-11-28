@@ -1,11 +1,14 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol;
 using Tmax.App.Kitchen;
 using Tmax.App.Rpc;
+using Tmax.Core.Platform;
 using Tmax.Core.Pty;
 
 namespace Tmax.Core.Tests;
@@ -16,6 +19,136 @@ public sealed class KitchenEnvironmentCollection { }
 [Collection("Kitchen environment")]
 public class KitchenTerminalRequestsTests
 {
+    [Theory]
+    [InlineData("worktree")]
+    [InlineData("launch-subdirectory")]
+    [InlineData("launch-root")]
+    public async Task Kitchen_start_does_not_run_git_from_untrusted_directories(string location)
+    {
+        var root = Directory.CreateTempSubdirectory("tmax-untrusted-git-").FullName;
+        var worktree = Directory.CreateDirectory(Path.Combine(root, "worktree")).FullName;
+        var launch = Directory.CreateDirectory(Path.Combine(root, "launch")).FullName;
+        var oldPath = Environment.GetEnvironmentVariable("PATH");
+        var oldCwd = Environment.CurrentDirectory;
+        try
+        {
+            await ProcessRunner.RunAsync("git", ["init", "--quiet"], worktree);
+            var candidateDir = location == "launch-subdirectory"
+                ? Directory.CreateDirectory(Path.Combine(launch, "bin")).FullName : worktree;
+            var candidate = Path.Combine(candidateDir, OperatingSystem.IsWindows() ? "git.exe" : "git");
+            await File.WriteAllTextAsync(candidate, "#!/bin/sh\nprintf '/not-the-repository\\n'\n");
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(candidate, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Environment.CurrentDirectory = location == "launch-root" ? Path.GetPathRoot(launch)! : launch;
+            Environment.SetEnvironmentVariable("PATH", candidateDir + Path.PathSeparator + oldPath);
+            await using var pty = new PtyManager();
+            var requests = new KitchenTerminalRequests(new RpcServer(NullLogger<RpcServer>.Instance), pty);
+
+            var error = await Assert.ThrowsAsync<McpException>(() => KitchenMcpTools.KitchenStart(requests, worktree));
+
+            Assert.Contains("No tmax window", error.Message);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", oldPath);
+            Environment.CurrentDirectory = oldCwd;
+            TestDirs.Delete(root);
+        }
+    }
+
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("requested")]
+    [InlineData("unreported")]
+    [InlineData("early")]
+    [InlineData("raw-percent")]
+    [InlineData("root")]
+    [InlineData("native-profile")]
+    [InlineData("symlink")]
+    public async Task Open_terminal_requires_a_shell_report_of_the_requested_directory(string scenario)
+    {
+        if (scenario == "symlink" && OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("tmax-terminal-cwd-").FullName;
+        var target = scenario == "symlink" ? Directory.CreateDirectory(Path.Combine(root, "target")).FullName : null;
+        var requested = scenario == "root" ? Path.GetPathRoot(root)! : scenario == "symlink"
+            ? Directory.CreateSymbolicLink(Path.Combine(root, "alias"), target!).FullName :
+            Directory.CreateDirectory(Path.Combine(root, scenario == "raw-percent" ? "requested X" : "requested%20 &")).FullName;
+        var actual = scenario == "symlink" ? target! : scenario is "changed" or "early" or "raw-percent"
+            ? Directory.CreateDirectory(Path.Combine(root, scenario == "raw-percent" ? "requested%20X" : "actual")).FullName
+            : requested;
+        try
+        {
+            var psReport = scenario == "unreported" ? "" :
+                "function prompt { [Console]::Write(([char]27).ToString() + ']9;'); Start-Sleep -Milliseconds 100; " +
+                "[Console]::Write('9;' + (Get-Location).Path + [char]7 + [char]27 + ']133;A' + [char]7); 'PS> ' }";
+            var psEarly = scenario == "early"
+                ? $"Set-Location -LiteralPath '{requested.Replace("'", "''")}'; [Console]::Write(([char]27).ToString() + ']9;9;' + (Get-Location).Path + [char]7); Start-Sleep -Milliseconds 500; "
+                : "";
+            var shReport = scenario == "unreported" ? "unset PROMPT_COMMAND;" :
+                "export PROMPT_COMMAND='printf \"\\033]7;file://%s\\007\\033]133;A\\007\" \"$PWD\"';";
+            var shEarly = scenario == "early"
+                ? $"cd '{requested.Replace("'", "'\\''")}'; printf '\\033]7;file://%s\\007' \"$PWD\"; sleep 0.5; "
+                : "";
+            var shell = scenario == "native-profile"
+                ? (OperatingSystem.IsWindows()
+                    ? new ShellProfile("powershell", "powershell",
+                        Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoLogo", "-NoProfile"])
+                    : OperatingSystem.IsMacOS()
+                    ? new ShellProfile("zsh", "zsh", "/bin/zsh", ["-f"])
+                    : new ShellProfile("bash", "bash", "/bin/bash", ["--noprofile", "--norc", "-i"]))
+                : OperatingSystem.IsWindows()
+                ? new ShellProfile("powershell", "powershell",
+                    Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+                    ["-NoLogo", "-NoProfile", "-NoExit", "-Command",
+                        $"{psEarly}Set-Location -LiteralPath '{actual.Replace("'", "''")}'; {psReport}"])
+                : new ShellProfile("bash", "bash", "/bin/bash",
+                    ["-c", $"{shEarly}cd '{actual.Replace("'", "'\\''")}'; {shReport} exec /bin/bash --noprofile --norc -i"]);
+            await using var pty = new PtyManager([shell]);
+            var rpc = new RpcServer(NullLogger<RpcServer>.Instance);
+            var requests = new KitchenTerminalRequests(rpc, pty);
+            PtyChannels.Register(rpc, pty, requests);
+
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            using var client = new TcpClient();
+            var connecting = client.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+            using var server = await listener.AcceptTcpClientAsync();
+            await connecting;
+            using var clientSocket = WebSocket.CreateFromStream(client.GetStream(), false, null, TimeSpan.FromSeconds(30));
+            using var serverSocket = WebSocket.CreateFromStream(server.GetStream(), true, null, TimeSpan.FromSeconds(30));
+            using var cancel = new CancellationTokenSource();
+            var connection = rpc.RunConnectionAsync(serverSocket, cancel.Token);
+
+            var opening = requests.OpenAsync(requested, null, CancellationToken.None);
+            var opened = await ReceiveAsync(clientSocket, message => message.GetProperty("type").GetString() == "event");
+            var requestId = opened.GetProperty("args")[0].GetString()!;
+            var claim = await InvokeAsync(clientSocket, 1, "kitchen:claimTerminal", requestId);
+            var paneId = claim.GetProperty("result").GetProperty("paneId").GetString()!;
+            var token = claim.GetProperty("result").GetProperty("claimToken").GetString()!;
+            var info = await pty.CreateAsync(new PtyCreateOptions { Id = paneId, Cwd = requested, RequireCwd = true });
+            using var shellProcess = Process.GetProcessById(info.Pid);
+            var earlyWrite = await InvokeAsync(clientSocket, 2, "pty:write", paneId, "\r");
+            Assert.Contains("not ready", earlyWrite.GetProperty("error").GetString());
+            await InvokeAsync(clientSocket, 3, "kitchen:completeTerminal", requestId, token);
+
+            if (scenario is "requested" or "root" or "native-profile" or "symlink")
+                Assert.Equal(paneId, await opening);
+            else
+            {
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => opening);
+                Assert.Contains("working directory", error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+            await cancel.CancelAsync();
+            await connection;
+            await pty.Get(paneId)!.DisposeAsync();
+            await shellProcess.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            TestDirs.Delete(root);
+        }
+    }
+
     [Fact]
     public async Task Timed_out_spawn_rejects_input_until_the_late_terminal_is_closed()
     {
@@ -75,14 +208,14 @@ public class KitchenTerminalRequestsTests
             await registered.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
             await Assert.ThrowsAsync<InvalidOperationException>(() => opening);
-            Assert.True(requests.IsKitchenStartPending(paneId));
+            Assert.True(requests.IsTerminalStartPending(paneId));
             var write = await InvokeAsync(clientSocket, 2, "pty:write", paneId, "\r");
             Assert.Contains("not ready", write.GetProperty("error").GetString());
             Assert.Equal(0, pty.Get(paneId)!.Stats.WriteCount);
 
             gate.TrySetResult();
             await Assert.ThrowsAsync<InvalidOperationException>(() => creating);
-            Assert.False(requests.IsKitchenStartPending(paneId));
+            Assert.False(requests.IsTerminalStartPending(paneId));
             Assert.Null(pty.Get(paneId));
 
             await pty.CreateAsync(new PtyCreateOptions { Id = paneId, Cwd = worktree });

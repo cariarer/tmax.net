@@ -77,14 +77,22 @@ The MCP tools are:
 
 - `open_terminal(cwd)` opens one terminal pane in a connected tmax.net window. `cwd` must be an
   existing absolute path on the host OS; relative paths and WSL-only paths are not accepted. A missing
-  window, invalid directory or failed creation returns an error. If the window loses its connection
-  after accepting the request, the outcome is unknown: inspect the window before retrying.
+  window, invalid directory or failed creation returns an error. The shell must report its initial
+  working directory using OSC 7 or OSC 9;9 and its prompt using OSC 133;A; otherwise the request
+  fails. Shell startup commands can change the directory, and the shell may change it again after
+  confirmation. A failed or disconnected request can leave a terminal open: inspect the window
+  before retrying.
 - `kitchen_start(worktreePath, mode = "auto")` opens a PowerShell 7 terminal without shell profiles
   and runs the installed `~/GizmosKitchen/bin/kitchen.ps1` with an explicit, Git-validated worktree
   root and optional `dev` or `release` mode. It requires `pwsh` on an absolute `PATH` entry.
   `TMAX_KITCHEN_ROOT` can override the installation root with an absolute path. It returns
   `{ terminalId }` but does not verify that Kitchen started; the session appears once Kitchen writes
   its registry entry. The request is not replayed when restoring a layout.
+
+Git commands use absolute `PATH` entries and exclude Git executables in the target directory or
+the directory where tmax.net was started. When starting from the home directory or filesystem root,
+standard system Git installations are still accepted; custom Git installations under the home
+directory may require starting tmax.net from another directory.
 Release builds: `dotnet publish src/Tmax.App -c Release -r <win-x64|osx-arm64|linux-x64> --self-contained`.
 Do not enable Native AOT — on Windows it requires the MSVC linker (Visual Studio).
 

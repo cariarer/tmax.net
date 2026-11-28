@@ -8,7 +8,7 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:rpc": "node scripts/rpc-smoke.mjs"
+    "test:rpc": "node scripts/rpc-smoke.mjs && node scripts/kitchen-mcp-smoke.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.1.0",

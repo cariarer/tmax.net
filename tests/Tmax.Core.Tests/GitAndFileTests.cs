@@ -113,5 +113,6 @@ public sealed class GitAndFileTests : IDisposable
     {
         Assert.True(PathGuard.IsWithin("/home/user", "/home/user/x"));
         Assert.False(PathGuard.IsWithin("/home/user", "/home/user-evil/x"));
+        Assert.True(PathGuard.IsWithin(Path.GetPathRoot(Repo)!, Repo));
     }
 }

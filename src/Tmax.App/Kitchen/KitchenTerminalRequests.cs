@@ -1,12 +1,21 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text;
+using System.Text.RegularExpressions;
 using Tmax.App.Rpc;
+using Tmax.Core.Platform;
 using Tmax.Core.Pty;
 
 namespace Tmax.App.Kitchen;
 
 public sealed class KitchenTerminalRequests
 {
+    private static readonly Regex CwdReport = new(
+        @"\x1b\](?:7;file://(?<host>[^/]*)(?<uri>/[^\x07\x1b]*)|9;9;(?<path>[^\x07\x1b]+))(?:\x07|\x1b\\)",
+        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    private static readonly Regex PromptStart = new(
+        @"\x1b\]133;A(?:;[^\x07\x1b]*)?(?:\x07|\x1b\\)",
+        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private readonly RpcServer _rpc;
     private readonly PtyManager _pty;
     private readonly Func<PtyCreateOptions, ShellProfile, CancellationToken, Task<PtyInfo>> _createPty;
@@ -73,6 +82,10 @@ public sealed class KitchenTerminalRequests
                 await session.WriteRequiredAsync("\r", ct);
                 started = true;
             }
+            else
+            {
+                await VerifyWorkingDirectoryAsync(request, ct);
+            }
             return request.PaneId;
         }
         finally
@@ -129,8 +142,65 @@ public sealed class KitchenTerminalRequests
         }
     }
 
-    public bool IsKitchenStartPending(string paneId) =>
-        _pending.Values.Any(request => request.PaneId == paneId && request.Profile is not null);
+    public bool IsTerminalStartPending(string paneId) =>
+        _pending.Values.Any(request => request.PaneId == paneId);
+
+    private async Task VerifyWorkingDirectoryAsync(PendingRequest request, CancellationToken ct)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (elapsed.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            var session = _pty.Get(request.PaneId);
+            if (session is null || session.HasExited)
+                throw new InvalidOperationException("The terminal exited before its working directory could be verified.");
+            var output = session.Output.Snapshot();
+            var prompts = PromptStart.Matches(output);
+            if (prompts.Count > 0)
+            {
+                var prompt = prompts[^1];
+                var previousPromptEnd = prompts.Count > 1 ? prompts[^2].Index + prompts[^2].Length : 0;
+                var matches = CwdReport.Matches(output[..prompt.Index]);
+                if (matches.Count == 0 || matches[^1].Index < previousPromptEnd)
+                {
+                    await Task.Delay(50, ct);
+                    continue;
+                }
+                var match = matches[^1];
+                var host = match.Groups["host"].Value;
+                var reported = match.Groups["path"].Value;
+                if (match.Groups["uri"].Success)
+                {
+                    if (host.Length > 0 && !host.Equals("localhost", StringComparison.OrdinalIgnoreCase) &&
+                        !host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("The terminal reported a working directory on another host.");
+                    reported = match.Groups["uri"].Value;
+                    if (OperatingSystem.IsWindows())
+                    {
+                        if (reported.Length > 2 && reported[0] == '/' && reported[2] == ':') reported = reported[1..];
+                        else if (reported.StartsWith("///")) reported = reported[1..];
+                        reported = reported.Replace('/', '\\');
+                    }
+                }
+
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (SameDirectory(reported, request.Cwd, comparison) ||
+                    (match.Groups["uri"].Success && !Directory.Exists(reported) &&
+                     SameDirectory(Uri.UnescapeDataString(reported), request.Cwd, comparison)))
+                    return;
+                throw new InvalidOperationException("The terminal opened, but its reported working directory differs from the requested directory.");
+            }
+            await Task.Delay(50, ct);
+        }
+        throw new InvalidOperationException("The terminal opened, but its working directory could not be verified. Inspect it before retrying.");
+    }
+
+    private static bool SameDirectory(string reported, string requested, StringComparison comparison)
+    {
+        if (string.Equals(Path.TrimEndingDirectorySeparator(reported), Path.TrimEndingDirectorySeparator(requested), comparison))
+            return true;
+        return Path.IsPathFullyQualified(reported) && Directory.Exists(reported) &&
+            string.Equals(PathGuard.ResolveDirectory(reported), PathGuard.ResolveDirectory(requested), comparison);
+    }
 
     private async Task AbandonAsync(PendingRequest request)
     {

@@ -31,19 +31,21 @@ public sealed partial class PtyManager : IAsyncDisposable
         "function Global:prompt {\n" +
         "  $p = & $Global:__tmax_origPrompt\n" +
         "  $d = $executionContext.SessionState.Path.CurrentLocation.Path\n" +
-        "  $u = \"file:///\" + ($d -replace \"\\\\\",\"/\")\n" +
-        "  $esc = [char]27\n" +
-        "  $bel = [char]7\n" +
-        "  [Console]::Write(\"${esc}]7;${u}${bel}\")\n" +
+        "  if ($executionContext.SessionState.Path.CurrentLocation.Provider.Name -eq 'FileSystem') {\n" +
+        "    $u = [Uri]::new($d).AbsoluteUri\n" +
+        "    $esc = [char]27\n" +
+        "    $bel = [char]7\n" +
+        "    [Console]::Write(\"${esc}]7;${u}${bel}${esc}]133;A${bel}\")\n" +
+        "  }\n" +
         "  return $p\n" +
         "}\n";
 
     // zsh has no PROMPT_COMMAND: add a precmd hook. It also fires chpwd once on the first prompt so
     // prompt themes that fill their cwd segment from chpwd show it although no `cd` happened.
     private const string ZshIntegration =
-        "__tmax_precmd() { printf '\\e]7;file:///%s\\a' \"$PWD\"; if [[ -z \"$_TMAX_CHPWD_FIRED\" ]]; then _TMAX_CHPWD_FIRED=1; " +
+        "__tmax_precmd() { if [[ -z \"$_TMAX_CHPWD_FIRED\" ]]; then _TMAX_CHPWD_FIRED=1; " +
         "(( ${+functions[chpwd]} )) && chpwd; [[ -n \"${chpwd_functions+x}\" ]] && for _f in \"${chpwd_functions[@]}\"; do " +
-        "(( ${+functions[$_f]} )) && \"$_f\"; done; fi }; precmd_functions+=(__tmax_precmd)";
+        "(( ${+functions[$_f]} )) && \"$_f\"; done; fi; printf '\\e]7;file://%s\\a\\e]133;A\\a' \"$PWD\"; }; precmd_functions+=(__tmax_precmd)";
 
     private static readonly Lazy<string?> PowerShellScript = new(() =>
     {
@@ -179,7 +181,7 @@ public sealed partial class PtyManager : IAsyncDisposable
         }
 
         if (!isWsl && shellName.StartsWith("bash"))
-            env["PROMPT_COMMAND"] = "printf \"\\e]7;file:///%s\\a\" \"$(pwd)\"";
+            env["PROMPT_COMMAND"] = "printf \"\\e]7;file://%s\\a\\e]133;A\\a\" \"$(pwd)\"";
 
         var isPowerShell = shellName.StartsWith("pwsh") || shellName.StartsWith("powershell");
         var hasCustomCommand = args.Any(a => CustomCommandArg().IsMatch(a));

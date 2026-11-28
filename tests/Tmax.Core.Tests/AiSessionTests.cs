@@ -104,21 +104,26 @@ public sealed class AiSessionTests : IDisposable
     }
 
     [Fact]
-    public void A_reduced_scan_limit_does_not_restore_an_unscanned_file_when_a_kitchen_ends()
+    public void A_limited_scan_does_not_remove_sessions_loaded_by_another_window()
     {
         var catalog = new KitchenSessionCatalog();
         var removed = new List<string>();
         catalog.SessionRemoved += removed.Add;
-        var file = new SessionSummary { Id = "session-1", Provider = "copilot", Summary = "file" };
-        catalog.SetFile(file);
-        catalog.SetLiveSessions([Live(file.Id, "kitchen", SessionStatus.Thinking)]);
+        var native = new SessionSummary { Id = "native", Provider = "copilot" };
+        var wsl = new SessionSummary { Id = "wsl", Provider = "copilot", Wsl = true, WslDistro = "Ubuntu" };
+        using (var first = catalog.BeginFileScan())
+            catalog.ApplyFileSnapshot(first, [native, wsl]);
 
         using var scan = catalog.BeginFileScan();
-        catalog.ApplyFileSnapshot(scan, []);
-        catalog.SetLiveSessions([]);
+        var result = catalog.ApplyFileSnapshot(scan, []);
 
-        Assert.Empty(catalog.Sessions());
-        Assert.Equal(["session-1"], removed);
+        Assert.Empty(result);
+        Assert.Empty(removed);
+        Assert.Contains(catalog.Sessions(), session => session.Id == "native");
+        Assert.Contains(catalog.Sessions(), session => session.Id == "wsl");
+
+        catalog.RemoveFile("wsl", "Ubuntu");
+        Assert.Equal(["wsl"], removed);
     }
 
     [Fact]

@@ -11,7 +11,7 @@ namespace Tmax.App.Kitchen;
 public sealed class KitchenMcpTools
 {
     [McpServerTool(Name = "open_terminal")]
-    [Description("Open one terminal in an existing absolute native directory.")]
+    [Description("Open one terminal and verify its shell-reported working directory at a prompt. The shell must emit OSC 7 or OSC 9;9 and OSC 133;A.")]
     public static async Task<string> OpenTerminal(
         KitchenTerminalRequests requests,
         [Description("Existing absolute native working directory.")] string cwd,

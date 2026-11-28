@@ -8,6 +8,7 @@
 - Fix a Windows startup crash when a restore event arrived before the native window handle was initialized
 
 Kitchen session transcripts, history, and resume are not available yet.
+Terminal opening requires shell working-directory and prompt reports (OSC 7 or 9;9 and OSC 133;A).
 
 ## 0.1.0 (2026-11-27)
 

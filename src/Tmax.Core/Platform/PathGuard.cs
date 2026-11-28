@@ -10,7 +10,22 @@ public static class PathGuard
     {
         var r = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var p = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        return string.Equals(r, p, Cmp) || p.StartsWith(r + Path.DirectorySeparatorChar, Cmp);
+        var prefix = Path.EndsInDirectorySeparator(r) ? r : r + Path.DirectorySeparatorChar;
+        return string.Equals(r, p, Cmp) || p.StartsWith(prefix, Cmp);
+    }
+
+    /// <summary>Resolves symbolic links in an existing directory path.</summary>
+    public static string ResolveDirectory(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full)!;
+        var current = root;
+        foreach (var part in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            current = new DirectoryInfo(current).ResolveLinkTarget(true)?.FullName ?? current;
+        }
+        return current;
     }
 
     /// <summary>Resolves <paramref name="relative"/> against <paramref name="root"/>; throws if it escapes.</summary>

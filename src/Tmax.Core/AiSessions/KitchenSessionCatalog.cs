@@ -45,24 +45,12 @@ public sealed class KitchenSessionCatalog : ISessionMonitorEvents
     public List<SessionSummary> ApplyFileSnapshot(FileScan scan, IEnumerable<SessionSummary> scanned)
     {
         var files = scanned.ToList();
-        var included = files.Select(session => (session.Id, Source: FileSource(session))).ToHashSet();
         lock (_lock)
         {
             ApplyScannedFiles(scan, files);
-            foreach (var id in _files.Keys.ToList())
-            {
-                var before = Effective(id);
-                var sources = _files[id];
-                foreach (var source in sources.Keys.Where(source => !included.Contains((id, source)) &&
-                    !scan.Changed.Contains((id, source))).ToList())
-                {
-                    sources.Remove(source);
-                    MarkFileChanged(id, source, scan);
-                }
-                if (sources.Count == 0) _files.Remove(id);
-                Publish(id, before);
-            }
-            return Snapshot();
+            var included = files.Select(session => session.Id)
+                .Concat(scan.Changed.Select(change => change.Id)).ToHashSet();
+            return Snapshot().Where(session => session.Kitchen == true || included.Contains(session.Id)).ToList();
         }
     }
 

@@ -8,9 +8,20 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const exe = join(root, 'src', 'Tmax.App', 'bin', process.env.TMAX_TEST_CONFIGURATION ?? 'Debug', 'net10.0', process.platform === 'win32' ? 'tmax.exe' : 'tmax');
+const exe = join(root, 'src', 'Tmax.App', 'bin', process.env.TMAX_SMOKE_CONFIG ?? 'Debug', 'net10.0', process.platform === 'win32' ? 'tmax.exe' : 'tmax');
 const dataDir = mkdtempSync(join(tmpdir(), 'tmax-kitchen-test-'));
 const windows = process.platform === 'win32';
+const launchDir = join(dataDir, 'launch');
+const launchBin = join(launchDir, 'bin');
+const gitMarker = join(dataDir, 'unexpected-git');
+mkdirSync(launchBin, { recursive: true });
+if (!windows) {
+  for (const dir of [launchDir, launchBin]) {
+    const impostor = join(dir, 'git');
+    writeFileSync(impostor, '#!/bin/sh\nprintf invoked > "$TMAX_SMOKE_GIT_MARKER"\nexit 1\n');
+    chmodSync(impostor, 0o700);
+  }
+}
 const repoDir = join(dataDir, "repo '&%!");
 const fakeWorktree = join(dataDir, 'fake-worktree');
 const linkedWorktree = join(dataDir, 'linked-worktree');
@@ -41,11 +52,13 @@ writeFileSync(join(dataDir, 'tmax-config.json'), JSON.stringify({
 }));
 const liveDir = join(dataDir, 'live-sessions');
 mkdirSync(liveDir);
-const hostEnv = { ...process.env, TMAX_DATA_DIR: dataDir, TMAX_KITCHEN_LIVE_DIR: liveDir, TMAX_KITCHEN_ROOT: kitchenRoot, ENV: '', BASH_ENV: '' };
+const hostEnv = { ...process.env, TMAX_DATA_DIR: dataDir, TMAX_KITCHEN_LIVE_DIR: liveDir, TMAX_KITCHEN_ROOT: kitchenRoot,
+  TMAX_SMOKE_GIT_MARKER: gitMarker, ENV: '', BASH_ENV: '' };
 const pathKey = Object.keys(hostEnv).find(key => key.toLowerCase() === 'path') ?? 'PATH';
-hostEnv[pathKey] = `${dataDir}${delimiter}${hostEnv[pathKey] ?? ''}`;
+hostEnv[pathKey] = `${launchBin}${delimiter}${dataDir}${delimiter}${hostEnv[pathKey] ?? ''}`;
 const host = spawn(exe, ['--headless'], {
   stdio: ['ignore', 'pipe', 'ignore'],
+  cwd: launchDir,
   env: hostEnv,
 });
 let ws;
@@ -124,6 +137,7 @@ try {
   const linkedGitRoot = await callTool('kitchen_start', { worktreePath: linkedWorktree });
   assert.equal(linkedGitRoot.result?.isError, true, 'A linked worktree without a connected window must fail');
   assert.match(JSON.stringify(linkedGitRoot.result), /no tmax window/i, 'A linked worktree must pass Git-root validation');
+  assert.ok(!existsSync(gitMarker), 'Git in the host launch directory or its PATH subdirectory must not be executed');
   console.log('PASS: kitchen start requires a real Git worktree root');
 
   const uiParams = new URLSearchParams(new URL(uiUrl).hash.slice(1));
@@ -303,7 +317,7 @@ try {
   assert.match(JSON.stringify(unknown.result), /outcome is unknown/i, 'A lost confirmation must report an uncertain outcome');
   console.log('PASS: a disconnected claiming window leaves an explicitly unknown outcome');
 } catch (error) {
-  console.error(`FAIL: ${error.message}`);
+  console.error(`FAIL: ${error.stack ?? error.message}`);
   process.exitCode = 1;
 } finally {
   ws?.close();
