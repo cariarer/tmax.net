@@ -5,7 +5,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import { useTerminalStore, TAB_COLORS, computeTabTint, findSessionById, getSessionProvider } from '../state/terminal-store';
-import { registerTerminal, unregisterTerminal, getTerminalEntry } from '../terminal-registry';
+import { registerTerminal, unregisterTerminal, getTerminalEntry, notifyTerminalReady } from '../terminal-registry';
 
 import { saveTerminalBuffer, popTerminalBuffer } from '../terminal-buffer-cache';
 import { isMac, formatKeyForPlatform, isLetterShortcut } from '../utils/platform';
@@ -2236,6 +2236,7 @@ const TerminalPanel: React.FC<TerminalPanelProps> = ({ terminalId, floatTitleBar
         }
       }
     );
+    notifyTerminalReady(terminalId);
 
     // Send startup command if set (for layout restore)
     const termInstance = useTerminalStore.getState().terminals.get(terminalId);

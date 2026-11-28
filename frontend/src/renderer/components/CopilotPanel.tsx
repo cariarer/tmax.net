@@ -59,6 +59,10 @@ function isActiveStatus(status: CopilotSessionStatus): boolean {
   return status !== 'idle';
 }
 
+function isVisibleSession(session: CopilotSessionSummary): boolean {
+  return session.kitchen === true || session.messageCount > 0;
+}
+
 // A session is considered "running" only if recently active too.
 const RUNNING_RECENT_MS = 30_000;
 
@@ -70,10 +74,11 @@ const RUNNING_RECENT_MS = 30_000;
 // - the original open-only check wrongly hid those. The recency window keeps a
 // stale last-log 'thinking' status (activity minutes ago) from reading as live.
 function isRunning(
-  session: { id: string; status: CopilotSessionStatus; lastActivityTime?: number },
+  session: { id: string; status: CopilotSessionStatus; lastActivityTime?: number; kitchen?: boolean },
   openSessionIds: Set<string>,
 ): boolean {
   if (!isActiveStatus(session.status)) return false;
+  if (session.kitchen) return true;
   if (openSessionIds.has(session.id)) return true;
   return !!session.lastActivityTime && Date.now() - session.lastActivityTime < RUNNING_RECENT_MS;
 }
@@ -393,7 +398,7 @@ const CopilotPanel: React.FC = () => {
   const wasGroupedRef = useRef(false);
   useEffect(() => {
     if (groupByRepo && !wasGroupedRef.current) {
-      const allSessions = [...copilotSessions, ...claudeCodeSessions].filter((s) => s.messageCount > 0);
+      const allSessions = [...copilotSessions, ...claudeCodeSessions].filter(isVisibleSession);
       setCollapsedGroups(new Set(allSessions.map((s) => repoKey(s))));
     }
     wasGroupedRef.current = groupByRepo;
@@ -406,6 +411,7 @@ const CopilotPanel: React.FC = () => {
   const getSessionLifecycle = useCallback((s: CopilotSessionSummary): SessionLifecycle => {
     const override = lifecycleOverrides[s.id];
     if (override) return override;
+    if (s.kitchen) return 'active';
     const thresholdMs = oldSessionDays * 24 * 60 * 60 * 1000;
     if (s.lastActivityTime && s.lastActivityTime < Date.now() - thresholdMs) return 'old';
     return 'active';
@@ -423,8 +429,8 @@ const CopilotPanel: React.FC = () => {
     const enrichProvider = (s: CopilotSessionSummary, fallback: 'copilot' | 'claude-code') =>
       s.provider ? s : { ...s, provider: fallback };
     let all = [
-      ...copilotSessions.filter((s) => s.messageCount > 0).map((s) => enrichProvider(s, 'copilot')),
-      ...claudeCodeSessions.filter((s) => s.messageCount > 0).map((s) => enrichProvider(s, 'claude-code')),
+      ...copilotSessions.filter(isVisibleSession).map((s) => enrichProvider(s, 'copilot')),
+      ...claudeCodeSessions.filter(isVisibleSession).map((s) => enrichProvider(s, 'claude-code')),
     ].map((s) => {
       // Sidebar override wins (user renamed in the sidebar directly).
       if (summaryOverrides[s.id]) return { ...s, summary: summaryOverrides[s.id] };
@@ -585,8 +591,8 @@ const CopilotPanel: React.FC = () => {
   // Lifecycle counts (for tab badges) — computed from all sessions regardless of provider/running filter
   const lifecycleCounts = useMemo(() => {
     const allSessions = [
-      ...copilotSessions.filter((s) => s.messageCount > 0),
-      ...claudeCodeSessions.filter((s) => s.messageCount > 0),
+      ...copilotSessions.filter(isVisibleSession),
+      ...claudeCodeSessions.filter(isVisibleSession),
     ];
     // Deduplicate
     const byId = new Map<string, CopilotSessionSummary>();
@@ -958,8 +964,8 @@ const CopilotPanel: React.FC = () => {
   if (!show) return promptsPortal || null;
 
   // Counts for filter tabs (deduplicated)
-  const copilotCount = copilotSessions.filter((s) => s.messageCount > 0).length;
-  const claudeCount = claudeCodeSessions.filter((s) => s.messageCount > 0).length;
+  const copilotCount = copilotSessions.filter(isVisibleSession).length;
+  const claudeCount = claudeCodeSessions.filter(isVisibleSession).length;
   const allCount = copilotCount + claudeCount;
 
   return (
@@ -1404,6 +1410,7 @@ const CopilotPanel: React.FC = () => {
                       {session.wslDistro || 'WSL'}
                     </span>
                   )}
+                  {session.kitchen && <span className="ai-host-badge" title="Live session reported by Gizmo's Kitchen">Kitchen</span>}
                   {detectSessionHost(session) === 'clawpilot' && (
                     <span className="ai-host-badge ai-host-clawpilot" title="Surfaced from ClawPilot (detected via prompt marker)">
                       ClawPilot
@@ -1517,25 +1524,29 @@ const CopilotPanel: React.FC = () => {
             }
           }
         }} className="context-menu" style={{ left: ctxMenu.x, top: ctxMenu.y, zIndex: 1000 }}>
-          <button className="context-menu-item" onClick={() => { openSession(ctxMenu.session); setCtxMenu(null); }}>
-            ▶ Resume session <span className="context-menu-shortcut">double-click</span>
-          </button>
-          <button className="context-menu-item" onClick={() => { useTerminalStore.getState().showSessionSummary(ctxMenu.session.id); setCtxMenu(null); }}>
-            📖 View summary
-          </button>
-          <button className="context-menu-item" onClick={() => handleShowPrompts(ctxMenu.session)}>
-            💬 Show prompts
-          </button>
-          <button className="context-menu-item" onClick={() => {
-            // Pin the transcript to THIS session, regardless of which pane is
-            // focused. Old/resumed sessions often have no linked pane, so the
-            // previous "focus the linked pane" approach fell through to showing
-            // whatever pane was focused (wrong transcript).
-            useTerminalStore.getState().openTranscriptForSession(ctxMenu.session.id);
-            setCtxMenu(null);
-          }}>
-            🕑 Transcript
-          </button>
+          {ctxMenu.session.kitchen ? (
+            <button className="context-menu-item" onClick={() => { openSession(ctxMenu.session); setCtxMenu(null); }}>
+              Kitchen session information
+            </button>
+          ) : (
+            <>
+              <button className="context-menu-item" onClick={() => { openSession(ctxMenu.session); setCtxMenu(null); }}>
+                ▶ Resume session <span className="context-menu-shortcut">double-click</span>
+              </button>
+              <button className="context-menu-item" onClick={() => { useTerminalStore.getState().showSessionSummary(ctxMenu.session.id); setCtxMenu(null); }}>
+                📖 View summary
+              </button>
+              <button className="context-menu-item" onClick={() => handleShowPrompts(ctxMenu.session)}>
+                💬 Show prompts
+              </button>
+              <button className="context-menu-item" onClick={() => {
+                useTerminalStore.getState().openTranscriptForSession(ctxMenu.session.id);
+                setCtxMenu(null);
+              }}>
+                🕑 Transcript
+              </button>
+            </>
+          )}
           <button className="context-menu-item" onClick={() => handleStartRename(ctxMenu.session)}>
             ✏️ Rename
           </button>

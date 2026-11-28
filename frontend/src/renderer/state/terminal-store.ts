@@ -34,6 +34,35 @@ function validateSessionId(id: string): boolean {
 
 type SessionProvider = 'copilot' | 'claude-code';
 
+const pendingCopilotLoads = new Set<Map<string, CopilotSessionSummary | null>>();
+
+function recordCopilotSessionEvent(id: string, session: CopilotSessionSummary | null): void {
+  for (const events of pendingCopilotLoads) events.set(id, session);
+}
+
+async function withCopilotSessionEvents<T>(
+  load: () => Promise<T>,
+  apply: (result: T, events: Map<string, CopilotSessionSummary | null>) => void,
+): Promise<void> {
+  const events = new Map<string, CopilotSessionSummary | null>();
+  pendingCopilotLoads.add(events);
+  try {
+    apply(await load(), events);
+  } finally {
+    pendingCopilotLoads.delete(events);
+  }
+}
+
+function mergeCopilotSessionEvents(
+  sessions: CopilotSessionSummary[],
+  events: Map<string, CopilotSessionSummary | null>,
+): CopilotSessionSummary[] {
+  if (events.size === 0) return sessions;
+  const merged = sessions.filter(session => !events.has(session.id));
+  for (const session of events.values()) if (session) merged.push(session);
+  return merged;
+}
+
 // ── Shared session/CWD helpers ─────────────────────────────────────
 // Centralizes the "find session by ID across both provider arrays" pattern
 // so callers don't hardcode provider-specific array names. When a third
@@ -102,7 +131,11 @@ function snapshotPaneForRestore(
   copilotSessions: CopilotSessionSummary[],
   claudeCodeSessions: CopilotSessionSummary[],
 ): ClosedPaneSnapshot {
-  const aiProvider = getSessionProvider(copilotSessions, claudeCodeSessions, instance.aiSessionId);
+  const session = instance.aiSessionId
+    ? findSessionById(copilotSessions, claudeCodeSessions, instance.aiSessionId)
+    : null;
+  const aiSessionId = session?.kitchen ? undefined : instance.aiSessionId;
+  const aiProvider = getSessionProvider(copilotSessions, claudeCodeSessions, aiSessionId);
   return {
     title: instance.title,
     customTitle: instance.customTitle,
@@ -110,7 +143,7 @@ function snapshotPaneForRestore(
     cwd: instance.cwd,
     tabColor: instance.tabColor,
     workspaceId: instance.workspaceId,
-    aiSessionId: instance.aiSessionId,
+    aiSessionId,
     aiProvider,
   };
 }
@@ -177,6 +210,10 @@ async function openAiSession(
   set: (partial: Partial<TerminalStore> | ((s: TerminalStore) => Partial<TerminalStore>)) => void,
 ): Promise<void> {
   if (!validateSessionId(sessionId)) return;
+  if (provider === 'copilot' && get().copilotSessions.some((s) => s.id === sessionId && s.kitchen)) {
+    get().addToast('Kitchen sessions cannot be resumed from this window.');
+    return;
+  }
 
   // If a terminal with this session is already open, just focus it
   const { terminals: existingTerminals } = get();
@@ -991,7 +1028,7 @@ interface TerminalStore {
 
   // Actions
   loadConfig: () => Promise<void>;
-  createTerminal: (shellProfileId?: string, cwdOverride?: string) => Promise<void>;
+  createTerminal: (shellProfileId?: string, cwdOverride?: string, options?: { id: string; requireCwd: boolean }) => Promise<void>;
   closeTerminal: (id: TerminalId, opts?: { skipConfirm?: boolean }) => Promise<void>;
   // Close many tabs at once with a single aggregate confirm (instead of
   // one dialog per tab). Used by Close All / Close Others / close group.
@@ -1435,7 +1472,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     set(updates);
   },
 
-  createTerminal: async (shellProfileId?: string, cwdOverride?: string) => {
+  createTerminal: async (shellProfileId?: string, cwdOverride?: string, options?: { id: string; requireCwd: boolean }) => {
     const { config } = get();
     if (!config) return;
 
@@ -1443,7 +1480,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     const profile = config.shells.find((s) => s.id === profileId);
     if (!profile) return;
 
-    const id = uuidv4();
+    const id = options?.id ?? uuidv4();
     // cwdOverride lets callers (e.g. prompt-search "open in this session's
     // folder" fallback) pin the new pane's working directory without changing
     // the user's default shell profile.
@@ -1456,6 +1493,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
       env: profile.env,
       cols: 80,
       rows: 24,
+      requireCwd: options?.requireCwd,
     });
     // Read the store only after the await: title updates or renames that
     // landed meanwhile must not be overwritten by an older snapshot.
@@ -3347,6 +3385,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     // startupCommand (e.g. user opened copilot, exited, then started claude manually).
     function getStartupCommand(t: TerminalInstance | undefined): string {
       if (!t) return '';
+      if (t.aiSessionId && findSessionById(copilotSessions, claudeCodeSessions, t.aiSessionId)?.kitchen) return '';
       if (t.aiSessionId && config) {
         if (!validateSessionId(t.aiSessionId)) return '';
         const provider = getSessionProvider(copilotSessions, claudeCodeSessions, t.aiSessionId);
@@ -3355,10 +3394,16 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
       return t.startupCommand || '';
     }
 
+    function savedSessionId(t: TerminalInstance | undefined): string | undefined {
+      return t?.aiSessionId && findSessionById(copilotSessions, claudeCodeSessions, t.aiSessionId)?.kitchen
+        ? undefined
+        : t?.aiSessionId;
+    }
+
     function serializeNode(node: LayoutNode): unknown {
       if (node.kind === 'leaf') {
         const t = terminals.get(node.terminalId);
-        return { kind: 'leaf', terminal: { title: t?.title ?? 'Terminal', shellProfileId: t?.shellProfileId ?? '', cwd: t?.cwd ?? 'C:\\Users', startupCommand: getStartupCommand(t), aiSessionId: t?.aiSessionId, aiAutoTitle: t?.aiAutoTitle, tabColor: t?.tabColor, customTitle: t?.customTitle, wsl: t?.wsl, wslDistro: t?.wslDistro } };
+        return { kind: 'leaf', terminal: { title: t?.title ?? 'Terminal', shellProfileId: t?.shellProfileId ?? '', cwd: t?.cwd ?? 'C:\\Users', startupCommand: getStartupCommand(t), aiSessionId: savedSessionId(t), aiAutoTitle: t?.aiAutoTitle, tabColor: t?.tabColor, customTitle: t?.customTitle, wsl: t?.wsl, wslDistro: t?.wslDistro } };
       }
       return { kind: 'split', direction: node.direction, splitRatio: node.splitRatio, first: serializeNode(node.first), second: serializeNode(node.second) };
     }
@@ -3367,7 +3412,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     function serializeFloating(panels: FloatingPanelState[]) {
       return panels.map((p) => {
         const t = terminals.get(p.terminalId);
-        return { terminal: { title: t?.title ?? 'Terminal', shellProfileId: t?.shellProfileId ?? '', cwd: t?.cwd ?? 'C:\\Users', startupCommand: getStartupCommand(t), aiSessionId: t?.aiSessionId, aiAutoTitle: t?.aiAutoTitle, tabColor: t?.tabColor, customTitle: t?.customTitle, wsl: t?.wsl, wslDistro: t?.wslDistro }, x: p.x, y: p.y, width: p.width, height: p.height };
+        return { terminal: { title: t?.title ?? 'Terminal', shellProfileId: t?.shellProfileId ?? '', cwd: t?.cwd ?? 'C:\\Users', startupCommand: getStartupCommand(t), aiSessionId: savedSessionId(t), aiAutoTitle: t?.aiAutoTitle, tabColor: t?.tabColor, customTitle: t?.customTitle, wsl: t?.wsl, wslDistro: t?.wslDistro }, x: p.x, y: p.y, width: p.width, height: p.height };
       });
     }
 
@@ -3741,6 +3786,11 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     set({ promptsDialogRequest: null });
   },
   showSessionSummary: (sessionId: string) => {
+    const { copilotSessions, claudeCodeSessions } = get();
+    if (findSessionById(copilotSessions, claudeCodeSessions, sessionId)?.kitchen) {
+      get().addToast('Kitchen session history is not available in tmax.net.');
+      return;
+    }
     set({ sessionSummaryRequest: sessionId });
   },
   clearSessionSummary: () => {
@@ -4229,6 +4279,11 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   },
 
   openTranscriptForSession: (sessionId: string) => {
+    const { copilotSessions, claudeCodeSessions } = get();
+    if (findSessionById(copilotSessions, claudeCodeSessions, sessionId)?.kitchen) {
+      get().addToast('Kitchen transcripts are not available in tmax.net.');
+      return;
+    }
     set({ transcriptOpen: true, transcriptSessionId: sessionId });
   },
 
@@ -4240,13 +4295,17 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
 
   loadCopilotSessions: async () => {
     const limit = get().copilotSessionsLimit;
-    const result = await (window.terminalAPI as any).listCopilotSessions(limit);
-    // Handle both new { sessions, totalEligible } shape and legacy array
-    const sessions = Array.isArray(result) ? result : (result?.sessions ?? []);
-    const totalEligible = Array.isArray(result) ? sessions.length : (result?.totalEligible ?? sessions.length);
-    const sqliteActive = !Array.isArray(result) && result?.sqliteActive === true;
-    set({ copilotSessions: sessions, copilotSessionsTotal: totalEligible, copilotSqliteActive: sqliteActive });
-    get().autoArchiveStaleSessions();
+    await withCopilotSessionEvents(
+      () => window.terminalAPI.listCopilotSessions(limit),
+      (result, events) => {
+        // Handle both new { sessions, totalEligible } shape and legacy array
+        const sessions = Array.isArray(result) ? result : (result?.sessions ?? []);
+        const totalEligible = Array.isArray(result) ? sessions.length : (result?.totalEligible ?? sessions.length);
+        const sqliteActive = !Array.isArray(result) && result?.sqliteActive === true;
+        set({ copilotSessions: mergeCopilotSessionEvents(sessions, events), copilotSessionsTotal: totalEligible, copilotSqliteActive: sqliteActive });
+        get().autoArchiveStaleSessions();
+      },
+    );
   },
 
   loadMoreSessions: async (extra: number) => {
@@ -4254,29 +4313,37 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     const newCopilotLimit = copilotSessionsLimit + extra;
     const newClaudeLimit = claudeCodeSessionsLimit + extra;
     set({ copilotSessionsLimit: newCopilotLimit, claudeCodeSessionsLimit: newClaudeLimit });
-    const [copilotResult, claudeResult] = await Promise.all([
-      (window.terminalAPI as any).listCopilotSessions(newCopilotLimit),
-      (window.terminalAPI as any).listClaudeCodeSessions(newClaudeLimit),
-    ]);
-    const cSessions = Array.isArray(copilotResult) ? copilotResult : (copilotResult?.sessions ?? []);
-    const cTotal = Array.isArray(copilotResult) ? cSessions.length : (copilotResult?.totalEligible ?? cSessions.length);
-    const ccSessions = Array.isArray(claudeResult) ? claudeResult : (claudeResult?.sessions ?? []);
-    const ccTotal = Array.isArray(claudeResult) ? ccSessions.length : (claudeResult?.totalEligible ?? ccSessions.length);
-    set({ copilotSessions: cSessions, copilotSessionsTotal: cTotal, claudeCodeSessions: ccSessions, claudeCodeSessionsTotal: ccTotal });
+    await withCopilotSessionEvents(
+      () => Promise.all([
+        window.terminalAPI.listCopilotSessions(newCopilotLimit),
+        window.terminalAPI.listClaudeCodeSessions(newClaudeLimit),
+      ]),
+      ([copilotResult, claudeResult], events) => {
+        const cSessions = Array.isArray(copilotResult) ? copilotResult : (copilotResult?.sessions ?? []);
+        const cTotal = Array.isArray(copilotResult) ? cSessions.length : (copilotResult?.totalEligible ?? cSessions.length);
+        const ccSessions = Array.isArray(claudeResult) ? claudeResult : (claudeResult?.sessions ?? []);
+        const ccTotal = Array.isArray(claudeResult) ? ccSessions.length : (claudeResult?.totalEligible ?? ccSessions.length);
+        set({ copilotSessions: mergeCopilotSessionEvents(cSessions, events), copilotSessionsTotal: cTotal, claudeCodeSessions: ccSessions, claudeCodeSessionsTotal: ccTotal });
+      },
+    );
   },
 
   loadAllSessions: async () => {
     const MAX = 999999;
     set({ copilotSessionsLimit: MAX, claudeCodeSessionsLimit: MAX });
-    const [copilotResult, claudeResult] = await Promise.all([
-      (window.terminalAPI as any).listCopilotSessions(MAX),
-      (window.terminalAPI as any).listClaudeCodeSessions(MAX),
-    ]);
-    const cSessions = Array.isArray(copilotResult) ? copilotResult : (copilotResult?.sessions ?? []);
-    const cTotal = Array.isArray(copilotResult) ? cSessions.length : (copilotResult?.totalEligible ?? cSessions.length);
-    const ccSessions = Array.isArray(claudeResult) ? claudeResult : (claudeResult?.sessions ?? []);
-    const ccTotal = Array.isArray(claudeResult) ? ccSessions.length : (claudeResult?.totalEligible ?? ccSessions.length);
-    set({ copilotSessions: cSessions, copilotSessionsTotal: cTotal, claudeCodeSessions: ccSessions, claudeCodeSessionsTotal: ccTotal });
+    await withCopilotSessionEvents(
+      () => Promise.all([
+        window.terminalAPI.listCopilotSessions(MAX),
+        window.terminalAPI.listClaudeCodeSessions(MAX),
+      ]),
+      ([copilotResult, claudeResult], events) => {
+        const cSessions = Array.isArray(copilotResult) ? copilotResult : (copilotResult?.sessions ?? []);
+        const cTotal = Array.isArray(copilotResult) ? cSessions.length : (copilotResult?.totalEligible ?? cSessions.length);
+        const ccSessions = Array.isArray(claudeResult) ? claudeResult : (claudeResult?.sessions ?? []);
+        const ccTotal = Array.isArray(claudeResult) ? ccSessions.length : (claudeResult?.totalEligible ?? ccSessions.length);
+        set({ copilotSessions: mergeCopilotSessionEvents(cSessions, events), copilotSessionsTotal: cTotal, claudeCodeSessions: ccSessions, claudeCodeSessionsTotal: ccTotal });
+      },
+    );
   },
 
   searchCopilotSessions: async (query: string) => {
@@ -4284,16 +4351,22 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     if (!query.trim()) {
       set({ copilotSearching: false });
       const limit = get().copilotSessionsLimit;
-      const result = await (window.terminalAPI as any).listCopilotSessions(limit);
-      const sessions = Array.isArray(result) ? result : (result?.sessions ?? []);
-      const totalEligible = Array.isArray(result) ? sessions.length : (result?.totalEligible ?? sessions.length);
-      set({ copilotSessions: sessions, copilotSessionsTotal: totalEligible });
+      await withCopilotSessionEvents(
+        () => window.terminalAPI.listCopilotSessions(limit),
+        (result, events) => {
+          const sessions = Array.isArray(result) ? result : (result?.sessions ?? []);
+          const totalEligible = Array.isArray(result) ? sessions.length : (result?.totalEligible ?? sessions.length);
+          set({ copilotSessions: mergeCopilotSessionEvents(sessions, events), copilotSessionsTotal: totalEligible });
+        },
+      );
       return;
     }
     set({ copilotSearching: true });
     try {
-      const sessions = await (window.terminalAPI as any).searchCopilotSessions(query);
-      set({ copilotSessions: sessions ?? [], copilotSearching: false });
+      await withCopilotSessionEvents(
+        () => window.terminalAPI.searchCopilotSessions(query),
+        (sessions, events) => set({ copilotSessions: mergeCopilotSessionEvents(sessions ?? [], events), copilotSearching: false }),
+      );
     } catch {
       set({ copilotSearching: false });
     }
@@ -4313,6 +4386,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   },
 
   updateTerminalTitleFromSession: (session: CopilotSessionSummary, sessionType?: 'copilot' | 'claude') => {
+    if (session.kitchen) return;
     try {
       (window as any).terminalAPI?.diagLog?.('renderer:ai-link-call', {
         sessionId: session.id,
@@ -4614,6 +4688,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   },
 
   addCopilotSession: (session: CopilotSessionSummary) => {
+    recordCopilotSessionEvent(session.id, session);
     set((s) => ({
       copilotSessions: [...s.copilotSessions.filter((x) => x.id !== session.id), session],
     }));
@@ -4621,6 +4696,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   },
 
   updateCopilotSession: (session: CopilotSessionSummary) => {
+    recordCopilotSessionEvent(session.id, session);
     const oldSession = get().copilotSessions.find((x) => x.id === session.id);
     set((s) => {
       const next: Partial<TerminalStore> = {
@@ -4668,6 +4744,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   },
 
   removeCopilotSession: (sessionId: string) => {
+    recordCopilotSessionEvent(sessionId, null);
     set((s) => ({
       copilotSessions: s.copilotSessions.filter((x) => x.id !== sessionId),
       selectedCopilotSessionId: s.selectedCopilotSessionId === sessionId ? null : s.selectedCopilotSessionId,
@@ -4816,6 +4893,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
 
     const additions: Record<string, import('../../shared/copilot-types').SessionLifecycle> = {};
     for (const s of [...copilotSessions, ...claudeCodeSessions]) {
+      if (s.kitchen) continue;
       // Manual choices win - never overwrite an existing override (user
       // may have explicitly un-archived something).
       if (sessionLifecycleOverrides[s.id]) continue;
@@ -4852,6 +4930,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     const { copilotSessions, claudeCodeSessions, sessionPinned, sessionLifecycleOverrides } = get();
     let count = 0;
     for (const s of [...copilotSessions, ...claudeCodeSessions]) {
+      if (s.kitchen) continue;
       if (sessionPinned[s.id]) continue;
       if (sessionLifecycleOverrides[s.id]) continue;
       if (s.messageCount < threshold) count++;
@@ -4865,6 +4944,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     const buckets = new Array(cap + 2).fill(0) as number[];
     const { copilotSessions, claudeCodeSessions, sessionPinned, sessionLifecycleOverrides } = get();
     for (const s of [...copilotSessions, ...claudeCodeSessions]) {
+      if (s.kitchen) continue;
       if (sessionPinned[s.id]) continue;
       if (sessionLifecycleOverrides[s.id]) continue;
       const mc = typeof s.messageCount === 'number' && s.messageCount >= 0 ? s.messageCount : 0;
@@ -4879,6 +4959,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     const { copilotSessions, claudeCodeSessions, sessionPinned, sessionLifecycleOverrides } = get();
     const additions: Record<string, import('../../shared/copilot-types').SessionLifecycle> = {};
     for (const s of [...copilotSessions, ...claudeCodeSessions]) {
+      if (s.kitchen) continue;
       if (sessionPinned[s.id]) continue;
       if (sessionLifecycleOverrides[s.id]) continue;
       if (s.messageCount < threshold) additions[s.id] = 'old';
@@ -4921,6 +5002,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     const allSessions = [...copilotSessions, ...claudeCodeSessions];
     const updates: Record<string, import('../../shared/copilot-types').SessionLifecycle> = {};
     for (const s of allSessions) {
+      if (s.kitchen) continue;
       const current = sessionLifecycleOverrides[s.id];
       if (current === 'completed') continue;
       if (!current || current === 'active') {
@@ -4959,6 +5041,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     const { terminals, config, copilotSessions, claudeCodeSessions } = get();
     if (!config) return;
     for (const [id, t] of terminals) {
+      if (t.aiSessionId && findSessionById(copilotSessions, claudeCodeSessions, t.aiSessionId)?.kitchen) continue;
       if (!t.aiSessionId && !t.startupCommand) continue;
       let cmd = t.startupCommand;
       if (!cmd && t.aiSessionId) {

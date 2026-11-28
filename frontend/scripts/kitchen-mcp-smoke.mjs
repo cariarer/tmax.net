@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const exe = join(root, 'src', 'Tmax.App', 'bin', 'Debug', 'net10.0', process.platform === 'win32' ? 'tmax.exe' : 'tmax');
+const dataDir = mkdtempSync(join(tmpdir(), 'tmax-kitchen-test-'));
+const windows = process.platform === 'win32';
+const repoDir = join(dataDir, 'repo');
+const fakeWorktree = join(dataDir, 'fake-worktree');
+const linkedWorktree = join(dataDir, 'linked-worktree');
+mkdirSync(repoDir);
+execFileSync('git', ['init', '--quiet', repoDir], { stdio: 'ignore' });
+execFileSync('git', ['-C', repoDir, '-c', 'user.name=Smoke test', '-c', 'user.email=smoke@example.invalid', 'commit', '--allow-empty', '-m', 'smoke'], { stdio: 'ignore' });
+execFileSync('git', ['-C', repoDir, 'worktree', 'add', '--quiet', '-b', 'kitchen-smoke-worktree', linkedWorktree], { stdio: 'ignore' });
+mkdirSync(join(fakeWorktree, '.git'), { recursive: true });
+const launcher = join(dataDir, windows ? 'kitchen.cmd' : 'kitchen');
+writeFileSync(launcher, windows
+  ? '@echo off\r\necho kitchen-test-started\r\necho mcp-config=%TMAX_MCP_CONFIG%\r\n'
+  : '#!/bin/sh\nprintf "kitchen-test-started\\nmcp-config=%s\\n" "$TMAX_MCP_CONFIG"\n');
+if (!windows) chmodSync(launcher, 0o700);
+const shell = windows ? process.env.ComSpec : '/bin/sh';
+writeFileSync(join(dataDir, 'tmax-config.json'), JSON.stringify({
+  defaultShellId: 'smoke',
+  shells: [{ id: 'smoke', name: 'Test shell', path: shell, args: windows ? ['/d', '/q'] : [] }],
+}));
+const liveDir = join(dataDir, 'live-sessions');
+mkdirSync(liveDir);
+const hostEnv = { ...process.env, TMAX_DATA_DIR: dataDir, TMAX_KITCHEN_LIVE_DIR: liveDir, ENV: '', BASH_ENV: '' };
+const pathKey = Object.keys(hostEnv).find(key => key.toLowerCase() === 'path') ?? 'PATH';
+hostEnv[pathKey] = `${dataDir}${delimiter}${hostEnv[pathKey] ?? ''}`;
+const host = spawn(exe, ['--headless'], {
+  stdio: ['ignore', 'pipe', 'ignore'],
+  env: hostEnv,
+});
+let ws;
+let ws2;
+
+try {
+  const uiUrl = await Promise.race([
+    new Promise((resolve, reject) => {
+      let output = '';
+      host.once('error', reject);
+      host.once('exit', () => reject(new Error('Backend exited before becoming ready')));
+      host.stdout.on('data', chunk => {
+        output += chunk;
+        const match = output.match(/TMAX_UI_URL=(\S+)/);
+        if (match) resolve(match[1]);
+      });
+    }),
+    delay(15000, undefined, { ref: false }).then(() => { throw new Error('Backend startup timed out'); }),
+  ]);
+
+  const discoveryDir = join(dataDir, 'mcp');
+  assert.ok(existsSync(discoveryDir), 'MCP connection directory must exist');
+  const files = readdirSync(discoveryDir).filter(name => name.endsWith('.json'));
+  assert.equal(files.length, 1, 'Each running instance must publish one connection file');
+  const config = JSON.parse(readFileSync(join(discoveryDir, files[0]), 'utf8'));
+  assert.ok(config.mcpServers?.tmax?.url, 'MCP connection must provide a URL');
+  assert.ok(config.mcpServers.tmax.headers?.Authorization, 'MCP connection must provide separate authorization');
+  console.log('PASS: MCP connection discovery');
+
+  const { url, headers } = config.mcpServers.tmax;
+  const webSocketToken = new URLSearchParams(new URL(uiUrl).hash.slice(1)).get('token');
+  assert.notEqual(headers.Authorization, `Bearer ${webSocketToken}`, 'MCP and WebSocket credentials must differ');
+  const request = (extraHeaders, payload = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) => fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers, ...extraHeaders },
+    body: JSON.stringify(payload),
+  });
+  const readMessage = async response => {
+    const text = await response.text();
+    const data = response.headers.get('content-type')?.includes('text/event-stream')
+      ? text.match(/^data: (.+)$/m)?.[1]
+      : text;
+    return JSON.parse(data);
+  };
+  const callTool = async (name, args) => readMessage(await request({}, {
+    jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args },
+  }));
+  assert.equal((await request({ Authorization: 'Bearer invalid' })).status, 403, 'Wrong MCP token must be refused');
+  assert.equal((await request({ Origin: 'https://untrusted.invalid' })).status, 403, 'Foreign browser origin must be refused');
+  const foreignHost = await new Promise((resolve, reject) => {
+    const req = httpRequest(url, { method: 'POST', headers: { ...headers, Host: 'untrusted.invalid' } }, res => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.ok(foreignHost === 400 || foreignHost === 403, `Foreign Host must be refused (HTTP ${foreignHost})`);
+  assert.equal((await request({ Authorization: `Bearer ${webSocketToken}` })).status, 403, 'WebSocket token must not authorize MCP');
+  const response = await request({});
+  assert.equal(response.status, 200, 'Valid MCP request must be accepted');
+  const message = await readMessage(response);
+  assert.ok(message.result?.tools?.some(tool => tool.name === 'kitchen_start'), 'MCP must expose the kitchen start');
+  assert.ok(!message.result?.tools?.some(tool => tool.name === 'report_kitchen_session'), 'Sessions come from the kitchen registry, not MCP reports');
+  assert.ok(message.result?.tools?.some(tool => tool.name === 'open_terminal'), 'MCP must expose terminal opening');
+  console.log('PASS: MCP authorization and tool discovery');
+
+  const noWindow = await callTool('open_terminal', { cwd: dataDir });
+  assert.equal(noWindow.result?.isError, true, 'Opening a terminal without a window must fail');
+  assert.match(JSON.stringify(noWindow.result), /no tmax window/i, 'The failure must explain that no window is connected');
+  console.log('PASS: terminal opening requires a window');
+
+  const fakeGitRoot = await callTool('kitchen_start', { worktreePath: fakeWorktree });
+  assert.equal(fakeGitRoot.result?.isError, true, 'A .git directory without a repository must be rejected');
+  assert.match(JSON.stringify(fakeGitRoot.result), /root of an existing git worktree/i, `Invalid Git roots must be identified: ${JSON.stringify(fakeGitRoot.result)}`);
+  const linkedGitRoot = await callTool('kitchen_start', { worktreePath: linkedWorktree });
+  assert.equal(linkedGitRoot.result?.isError, true, 'A linked worktree without a connected window must fail');
+  assert.match(JSON.stringify(linkedGitRoot.result), /no tmax window/i, 'A linked worktree must pass Git-root validation');
+  console.log('PASS: kitchen start requires a real Git worktree root');
+
+  const uiParams = new URLSearchParams(new URL(uiUrl).hash.slice(1));
+  ws = new WebSocket(`ws://127.0.0.1:${uiParams.get('port')}/ws?token=${encodeURIComponent(webSocketToken)}`);
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  const pending = new Map();
+  const events = [];
+  let nextId = 1;
+  ws.onmessage = event => {
+    const msg = JSON.parse(event.data);
+    if (msg.type === 'event') events.push(msg);
+    if (msg.type === 'reply') {
+      const callback = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error != null) callback.reject(new Error(msg.error));
+      else callback.resolve(msg.result);
+    }
+  };
+  const invoke = (channel, ...args) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ type: 'invoke', id, channel, args }));
+  });
+  const waitFor = async (predicate, timeout = 3000) => {
+    const until = Date.now() + timeout;
+    while (!predicate() && Date.now() < until) await delay(25);
+    assert.ok(predicate(), 'Expected event was not received');
+  };
+
+  const sessionId = `kitchen-test-${process.pid}`;
+  const entryPath = join(liveDir, `${sessionId}.json`);
+  const now = new Date().toISOString();
+  writeFileSync(entryPath, JSON.stringify({
+    schemaVersion: 1, provider: 'gizmos-kitchen', sessionId, name: 'test-kitchen', cwd: dataDir, worktreePath: null,
+    environment: 'release', status: 'waitingForUser', startedAt: now, updatedAt: now,
+    launcherProcessId: process.pid,
+    launcherProcessStart: new Date(Date.now() - process.uptime() * 1000).toISOString(),
+    cliProcessId: null, cliProcessStart: null,
+  }));
+  await waitFor(() => events.some(event => event.channel === 'copilot:sessionAdded' && event.args[0].id === sessionId), 8000);
+  const list = await invoke('copilot:listSessions', 50);
+  const session = list.sessions.find(item => item.id === sessionId);
+  assert.equal(session?.kitchen, true, 'Registered kitchen session must be listed');
+  assert.equal(session?.messageCount, 0, 'The registry must not invent prompt history');
+  assert.equal(session?.status, 'waitingForUser', 'Registered status must be listed');
+  console.log('PASS: kitchen registry reaches AI sessions');
+
+  unlinkSync(entryPath);
+  await waitFor(() => events.some(event => event.channel === 'copilot:sessionRemoved' && event.args[0] === sessionId), 8000);
+  assert.ok(!(await invoke('copilot:listSessions', 50)).sessions.some(item => item.id === sessionId), 'Ended session must disappear');
+  console.log('PASS: kitchen registry removal reaches AI sessions');
+
+  const noWorktree = await callTool('kitchen_start', { worktreePath: dataDir });
+  assert.equal(noWorktree.result?.isError, true, 'A directory above a repository must be rejected as a worktree root');
+  const badMode = await callTool('kitchen_start', { worktreePath: repoDir, mode: 'yolo' });
+  assert.equal(badMode.result?.isError, true, 'An unknown mode must be rejected');
+
+  const invalidDirectory = await callTool('open_terminal', { cwd: join(dataDir, 'missing') });
+  assert.equal(invalidDirectory.result?.isError, true, 'A nonexistent directory must be rejected');
+
+  ws2 = new WebSocket(`ws://127.0.0.1:${uiParams.get('port')}/ws?token=${encodeURIComponent(webSocketToken)}`);
+  await new Promise((resolve, reject) => { ws2.onopen = resolve; ws2.onerror = reject; });
+  const pending2 = new Map();
+  const events2 = [];
+  let nextId2 = 1;
+  ws2.onmessage = event => {
+    const msg = JSON.parse(event.data);
+    if (msg.type === 'event') events2.push(msg);
+    if (msg.type === 'reply') {
+      const callback = pending2.get(msg.id);
+      pending2.delete(msg.id);
+      if (msg.error != null) callback.reject(new Error(msg.error));
+      else callback.resolve(msg.result);
+    }
+  };
+  const invoke2 = (channel, ...args) => new Promise((resolve, reject) => {
+    const id = nextId2++;
+    pending2.set(id, { resolve, reject });
+    ws2.send(JSON.stringify({ type: 'invoke', id, channel, args }));
+  });
+
+  const uncreated = callTool('open_terminal', { cwd: dataDir });
+  await waitFor(() => events.some(event => event.channel === 'kitchen:openTerminal'));
+  const uncreatedId = events.find(event => event.channel === 'kitchen:openTerminal').args[0];
+  const uncreatedClaim = await invoke('kitchen:claimTerminal', uncreatedId);
+  assert.equal(await invoke('kitchen:completeTerminal', uncreatedId, uncreatedClaim.claimToken), true);
+  assert.equal((await uncreated).result?.isError, true, 'An acknowledgement without a terminal must not report success');
+
+  const previousRequests = events.filter(event => event.channel === 'kitchen:openTerminal').length;
+  const previousRequests2 = events2.filter(event => event.channel === 'kitchen:openTerminal').length;
+  const opening = callTool('kitchen_start', { worktreePath: repoDir });
+  await waitFor(() => events.filter(event => event.channel === 'kitchen:openTerminal').length > previousRequests);
+  await waitFor(() => events2.filter(event => event.channel === 'kitchen:openTerminal').length > previousRequests2);
+  const requestId = events.filter(event => event.channel === 'kitchen:openTerminal').at(-1).args[0];
+  const claims = await Promise.all([
+    invoke('kitchen:claimTerminal', requestId),
+    invoke2('kitchen:claimTerminal', requestId),
+  ]);
+  assert.equal(claims.filter(Boolean).length, 1, 'Only one window may claim a terminal request');
+  const claim = claims.find(Boolean);
+  const winner = claims[0] ? invoke : invoke2;
+  const created = await winner('pty:create', {
+    id: claim.paneId, shellPath: '', cwd: claim.cwd, requireCwd: true, cols: 80, rows: 24,
+  });
+  assert.ok(created.pid > 0, 'The claimed terminal must start');
+  assert.equal(await winner('kitchen:completeTerminal', requestId, claim.claimToken), true, 'The owning window must confirm the terminal');
+  const opened = await opening;
+  assert.ok(opened.result && !opened.result.isError, 'A confirmed terminal must be reported as opened');
+  assert.match(JSON.stringify(opened.result), new RegExp(claim.paneId), 'The result must identify the opened pane');
+  const terminalOutput = () => events
+    .filter(event => event.channel === 'pty:data' && event.args[0] === claim.paneId)
+    .map(event => event.args[1]).join('');
+  await waitFor(() => terminalOutput().includes('kitchen-test-started'), 10000);
+  assert.ok(terminalOutput().includes(join(discoveryDir, files[0])), 'The shell must receive its own MCP connection file');
+  await winner('pty:kill', claim.paneId);
+  console.log('PASS: exactly one window opens the terminal and requests the fixed kitchen launcher');
+
+  const lastRequestCount = events2.filter(event => event.channel === 'kitchen:openTerminal').length;
+  const unconfirmed = callTool('open_terminal', { cwd: dataDir });
+  await waitFor(() => events2.filter(event => event.channel === 'kitchen:openTerminal').length > lastRequestCount);
+  const unconfirmedId = events2.filter(event => event.channel === 'kitchen:openTerminal').at(-1).args[0];
+  assert.ok(await invoke2('kitchen:claimTerminal', unconfirmedId));
+  ws2.close();
+  assert.ok(!await invoke('kitchen:claimTerminal', unconfirmedId), 'A claimed request must not be reassigned');
+  const unknown = await unconfirmed;
+  assert.equal(unknown.result?.isError, true, 'A lost confirmation must not report success');
+  assert.match(JSON.stringify(unknown.result), /outcome is unknown/i, 'A lost confirmation must report an uncertain outcome');
+  console.log('PASS: a disconnected claiming window leaves an explicitly unknown outcome');
+} catch (error) {
+  console.error(`FAIL: ${error.message}`);
+  process.exitCode = 1;
+} finally {
+  ws?.close();
+  ws2?.close();
+  host.kill();
+  await Promise.race([new Promise(resolve => host.once('exit', resolve)), delay(3000, undefined, { ref: false })]);
+  rmSync(dataDir, { recursive: true, force: true });
+}

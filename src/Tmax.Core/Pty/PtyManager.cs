@@ -22,7 +22,7 @@ public sealed partial class PtyManager : IAsyncDisposable
         // Our own host process settings must not leak into user shells.
         "DOTNET_STARTUP_HOOKS", "ASPNETCORE_URLS", "ASPNETCORE_ENVIRONMENT",
         // Set per pane below; never inherited from tmax's own environment.
-        PaneTitleFiles.EnvVar, "TMAX_PANE_ID",
+        PaneTitleFiles.EnvVar, "TMAX_PANE_ID", "TMAX_MCP_CONFIG",
     };
 
     // Reports the cwd via OSC 7 after every prompt (used by explorer, diff, "new pane here").
@@ -62,13 +62,15 @@ public sealed partial class PtyManager : IAsyncDisposable
     private readonly ConcurrentDictionary<string, PtySession> _sessions = new();
     private readonly Func<IReadOnlyList<ShellProfile>> _profiles;
     private readonly PaneTitleFiles? _titleFiles;
+    private readonly string? _mcpConfigPath;
 
     /// <param name="profiles">Allowed shells. Read on every spawn, so config edits apply immediately.</param>
     /// <param name="titleFiles">Optional TMAX_TITLE_FILE support.</param>
-    public PtyManager(Func<IReadOnlyList<ShellProfile>> profiles, PaneTitleFiles? titleFiles = null)
+    public PtyManager(Func<IReadOnlyList<ShellProfile>> profiles, PaneTitleFiles? titleFiles = null, string? mcpConfigPath = null)
     {
         _profiles = profiles;
         _titleFiles = titleFiles;
+        _mcpConfigPath = mcpConfigPath;
     }
 
     public PtyManager(IReadOnlyList<ShellProfile>? profiles = null)
@@ -106,6 +108,9 @@ public sealed partial class PtyManager : IAsyncDisposable
             throw new ArgumentException($"Invalid pane id: {opts.Id}");
         if (_sessions.ContainsKey(opts.Id))
             throw new InvalidOperationException($"Pane id already in use: {opts.Id}");
+        if (opts.RequireCwd && (!string.IsNullOrEmpty(opts.WslDistro) ||
+            string.IsNullOrWhiteSpace(opts.Cwd) || !Path.IsPathFullyQualified(opts.Cwd) || !Directory.Exists(opts.Cwd)))
+            throw new ArgumentException("An existing absolute native working directory is required.");
 
         var profile = ResolveProfile(opts.ShellPath);
         var cols = Math.Clamp(opts.Cols, 1, 500);
@@ -127,7 +132,7 @@ public sealed partial class PtyManager : IAsyncDisposable
         else
         {
             args = [.. profile.Args];
-            cwd = ResolveCwd(opts.Cwd ?? profile.Cwd);
+            cwd = opts.RequireCwd ? opts.Cwd! : ResolveCwd(opts.Cwd ?? profile.Cwd);
         }
 
         var env = new Dictionary<string, string>
@@ -148,16 +153,21 @@ public sealed partial class PtyManager : IAsyncDisposable
             foreach (var (key, value) in extra)
                 if (!EnvBlocklist.Contains(key)) env[key] = value;
         }
+        if (_mcpConfigPath is not null) env["TMAX_MCP_CONFIG"] = _mcpConfigPath;
 
         var titleFile = _titleFiles?.Register(opts.Id);
-        if (titleFile is not null)
+        if (titleFile is not null) env[PaneTitleFiles.EnvVar] = titleFile;
+        if (OperatingSystem.IsWindows() && isWsl)
         {
-            env[PaneTitleFiles.EnvVar] = titleFile;
-            if (OperatingSystem.IsWindows() && isWsl)
+            var translated = new List<string>();
+            if (titleFile is not null) translated.Add(PaneTitleFiles.EnvVar);
+            if (_mcpConfigPath is not null) translated.Add("TMAX_MCP_CONFIG");
+            if (translated.Count > 0)
             {
-                var entries = (Environment.GetEnvironmentVariable("WSLENV") ?? "").Split(':', StringSplitOptions.RemoveEmptyEntries)
-                    .Where(e => !e.StartsWith(PaneTitleFiles.EnvVar, StringComparison.OrdinalIgnoreCase));
-                env["WSLENV"] = string.Join(':', entries.Append($"{PaneTitleFiles.EnvVar}/up"));
+                var existing = env.GetValueOrDefault("WSLENV") ?? Environment.GetEnvironmentVariable("WSLENV") ?? "";
+                var entries = existing.Split(':', StringSplitOptions.RemoveEmptyEntries)
+                    .Where(e => !translated.Contains(e.Split('/')[0], StringComparer.OrdinalIgnoreCase));
+                env["WSLENV"] = string.Join(':', entries.Concat(translated.Select(name => $"{name}/up")));
             }
         }
 

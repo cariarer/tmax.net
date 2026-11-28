@@ -15,6 +15,32 @@ interface TerminalEntry {
 }
 
 const registry = new Map<string, TerminalEntry>();
+const readyWaiters = new Map<string, Set<() => void>>();
+
+export function waitForTerminalReady(id: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const waiters = readyWaiters.get(id) ?? new Set<() => void>();
+    readyWaiters.set(id, waiters);
+    const finish = (ready: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      waiters.delete(onReady);
+      if (waiters.size === 0) readyWaiters.delete(id);
+      resolve(ready);
+    };
+    const onReady = () => finish(true);
+    const onAbort = () => finish(false);
+    const timer = setTimeout(() => finish(false), 12_000);
+    waiters.add(onReady);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) finish(false);
+  });
+}
+
+export function notifyTerminalReady(id: string): void {
+  for (const ready of [...(readyWaiters.get(id) ?? [])]) ready();
+}
 
 export function registerTerminal(
   id: string,

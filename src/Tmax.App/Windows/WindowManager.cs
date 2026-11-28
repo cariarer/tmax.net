@@ -45,7 +45,7 @@ public sealed class WindowManager(RpcServer rpc, ILogger<WindowManager> logger)
         _baseUrl = baseUrl;
         _fragment = fragment;
         _devTools = devTools;
-        _main = Configure(new PhotinoWindow(), "tmax", 1280, 800, iconFile)
+        _main = Configure(new PhotinoWindow(), "tmax.net", 1280, 800, iconFile)
             .Load($"{baseUrl}/#{fragment}&win={MainKey}");
         _main.WaitForClose();
         _main = null;
@@ -56,12 +56,12 @@ public sealed class WindowManager(RpcServer rpc, ILogger<WindowManager> logger)
     public void OpenDetachedTerminal(string terminalId)
     {
         if (!Ids.IsValidPaneId(terminalId)) throw new ArgumentException("Invalid terminal id");
-        Open(DetachedPrefix + terminalId, $"?detachedTerminalId={Uri.EscapeDataString(terminalId)}", "tmax - Terminal", 800, 600,
+        Open(DetachedPrefix + terminalId, $"?detachedTerminalId={Uri.EscapeDataString(terminalId)}", "tmax.net - Terminal", 800, 600,
             onClosed: () => rpc.Broadcast("detach:closed", terminalId));
     }
 
     public void OpenBacklog() =>
-        Open(BacklogKey, "?detachedBacklog=1", "tmax - Backlog", 1200, 800,
+        Open(BacklogKey, "?detachedBacklog=1", "tmax.net - Backlog", 1200, 800,
             onClosed: () => rpc.Broadcast("backlogWindow:closed"));
 
     public void Close(string key) => OnUi(() =>

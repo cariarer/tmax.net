@@ -13,7 +13,9 @@ public sealed class WslSessionManager : IAsyncDisposable
     private List<(CopilotMonitor Copilot, ClaudeCodeMonitor Claude)> _pairs = [];
 
     public event Action<SessionSummary>? CopilotAdded, CopilotUpdated, ClaudeAdded, ClaudeUpdated;
-    public event Action<string>? CopilotRemoved, ClaudeRemoved;
+    public event Action<string, string>? CopilotRemoved;
+    public event Action<string>? ClaudeRemoved;
+    public event Action? CopilotStopped;
 
     public bool Started { get; private set; }
 
@@ -30,7 +32,7 @@ public sealed class WslSessionManager : IAsyncDisposable
                 var copilot = new CopilotMonitor(d.CopilotBasePath, d.Name);
                 copilot.SessionAdded += s => CopilotAdded?.Invoke(s);
                 copilot.SessionUpdated += s => CopilotUpdated?.Invoke(s);
-                copilot.SessionRemoved += id => CopilotRemoved?.Invoke(id);
+                copilot.SessionRemoved += id => CopilotRemoved?.Invoke(id, d.Name);
                 var claude = new ClaudeCodeMonitor(d.ClaudeBasePath, d.Name);
                 claude.SessionAdded += s => ClaudeAdded?.Invoke(s);
                 claude.SessionUpdated += s => ClaudeUpdated?.Invoke(s);
@@ -57,9 +59,11 @@ public sealed class WslSessionManager : IAsyncDisposable
         await _gate.WaitAsync();
         try
         {
+            var wasStarted = Started;
             foreach (var (copilot, claude) in _pairs) { copilot.Dispose(); claude.Dispose(); }
             _pairs = [];
             Started = false;
+            if (wasStarted) CopilotStopped?.Invoke();
         }
         finally
         {

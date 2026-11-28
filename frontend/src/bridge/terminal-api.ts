@@ -12,6 +12,7 @@ import { IPC } from '../shared/ipc-channels';
 import type { DiffMode, DiffResult, AnnotatedFile } from '../shared/diff-types';
 import type { RepoWorktrees } from '../shared/worktree-types';
 import type { BacklogTask } from '../shared/backlog-types';
+import type { CopilotSessionSummary } from '../shared/copilot-types';
 import type { Backend } from '../backend';
 import * as clip from './clipboard';
 import type { ClipboardSnapshot } from './clipboard';
@@ -27,6 +28,11 @@ export interface PtyDiag {
 
 type UpdateInfo = { status: string; current: string; latest?: string; url?: string; error?: string; releaseNotes?: string };
 type Keybinding = { key: string; action: string };
+type SessionList = CopilotSessionSummary[] | {
+  sessions: CopilotSessionSummary[];
+  totalEligible: number;
+  sqliteActive?: boolean;
+};
 
 export interface TerminalAPI {
   createPty(opts: {
@@ -38,7 +44,11 @@ export interface TerminalAPI {
     cols: number;
     rows: number;
     wslDistro?: string;
+    requireCwd?: boolean;
   }): Promise<{ id: string; pid: number }>;
+  onKitchenOpenTerminal(cb: (requestId: string) => void): () => void;
+  claimKitchenTerminal(requestId: string): Promise<{ cwd: string; paneId: string; claimToken: string } | null>;
+  completeKitchenTerminal(requestId: string, claimToken: string, error?: string): Promise<boolean>;
   writePty(id: string, data: string): void;
   resizePty(id: string, cols: number, rows: number): Promise<void>;
   killPty(id: string): Promise<void>;
@@ -91,6 +101,9 @@ export interface TerminalAPI {
   getBranches(repoPath: string): Promise<string[]>;
   syncSessionNameOverrides(overrides: Record<string, string>): void;
   onSessionFileChanged(cb: () => void): () => void;
+  listCopilotSessions(limit?: number): Promise<SessionList | null>;
+  listClaudeCodeSessions(limit?: number): Promise<SessionList | null>;
+  searchCopilotSessions(query: string): Promise<CopilotSessionSummary[] | null>;
   openBacklogWindow(): Promise<void>;
   closeBacklogWindow(): Promise<void>;
   onBacklogWindowClosed(cb: () => void): () => void;
@@ -133,6 +146,9 @@ export function createTerminalAPI(backend: Backend, showContextMenu: () => Promi
   const api: TerminalAPI & Record<string, unknown> = {
     // ── PTY ──────────────────────────────────────────────────────────
     createPty: (opts) => inv(IPC.PTY_CREATE, opts),
+    onKitchenOpenTerminal: (cb) => on(IPC.KITCHEN_OPEN_TERMINAL, cb),
+    claimKitchenTerminal: (id) => inv(IPC.KITCHEN_CLAIM_TERMINAL, id),
+    completeKitchenTerminal: (id, claimToken, error) => inv(IPC.KITCHEN_COMPLETE_TERMINAL, id, claimToken, error),
     writePty: (id, data) => send(IPC.PTY_WRITE, id, data),
     resizePty: (id, cols, rows) => inv(IPC.PTY_RESIZE, id, cols, rows),
     killPty: (id) => inv(IPC.PTY_KILL, id),

@@ -78,6 +78,34 @@ public class PtyManagerTests
             manager.CreateAsync(new PtyCreateOptions { Id = "t3", ShellPath = "/usr/bin/env" }));
     }
 
+    [Fact]
+    public async Task Strict_working_directory_must_exist_instead_of_falling_back_to_home()
+    {
+        await using var manager = new PtyManager([TestShell()]);
+        var missing = Path.Combine(Path.GetTempPath(), $"tmax-missing-{Guid.NewGuid():N}");
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            manager.CreateAsync(new PtyCreateOptions { Id = "strict-cwd", Cwd = missing, RequireCwd = true }));
+        Assert.Empty(manager.Sessions);
+    }
+
+    [Fact]
+    public async Task Strict_working_directory_that_disappears_during_creation_is_not_replaced_by_home()
+    {
+        var cwd = Directory.CreateTempSubdirectory("tmax-cwd-race-").FullName;
+        await using var manager = new PtyManager(() =>
+        {
+            Directory.Delete(cwd);
+            return [TestShell()];
+        });
+
+        var error = await Record.ExceptionAsync(() =>
+            manager.CreateAsync(new PtyCreateOptions { Id = "strict-race", Cwd = cwd, RequireCwd = true }));
+
+        Assert.NotNull(error);
+        Assert.Empty(manager.Sessions);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("../evil")]
@@ -105,6 +133,34 @@ public class PtyManagerTests
 
         await manager.CreateAsync(new PtyCreateOptions { Id = "t4" });
         await manager.WriteAsync("t4", OperatingSystem.IsWindows() ? "echo pane=%TMAX_PANE_ID%!\r" : "echo pane=$TMAX_PANE_ID!\r");
+
+        await seen.Task.WaitAsync(Timeout);
+    }
+
+    [Fact]
+    public async Task Pane_receives_the_instance_connection_file_instead_of_an_inherited_override()
+    {
+        var connectionFile = Path.Combine(Path.GetTempPath(), "tmax mcp connection.json");
+        await using var manager = new PtyManager(() => [TestShell()], mcpConfigPath: connectionFile);
+        var output = new StringBuilder();
+        var seen = new TaskCompletionSource();
+        manager.DataReceived += (_, data) =>
+        {
+            lock (output)
+            {
+                output.Append(data);
+                if (output.ToString().Contains($"mcp={connectionFile}!")) seen.TrySetResult();
+            }
+        };
+
+        await manager.CreateAsync(new PtyCreateOptions
+        {
+            Id = "mcp-env",
+            Env = new Dictionary<string, string> { ["TMAX_MCP_CONFIG"] = "wrong" },
+        });
+        await manager.WriteAsync("mcp-env", OperatingSystem.IsWindows()
+            ? "echo mcp=%TMAX_MCP_CONFIG%!\r"
+            : "printf 'mcp=%s!\\n' \"$TMAX_MCP_CONFIG\"\r");
 
         await seen.Task.WaitAsync(Timeout);
     }

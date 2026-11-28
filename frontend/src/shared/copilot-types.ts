@@ -39,6 +39,7 @@ export interface CopilotSessionSummary {
   model?: string;
   wsl?: boolean;
   wslDistro?: string;
+  kitchen?: boolean;
 }
 
 // ClawPilot rides on the Copilot SDK, so its sessions share the same

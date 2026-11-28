@@ -33,6 +33,7 @@ public sealed record SessionSummary
     public string? Model { get; init; }
     public bool? Wsl { get; init; }
     public string? WslDistro { get; init; }
+    public bool? Kitchen { get; init; }
 }
 
 public sealed record SessionList(List<SessionSummary> Sessions, int TotalEligible, bool? SqliteActive = null);

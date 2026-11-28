@@ -25,6 +25,292 @@ public sealed class AiSessionTests : IDisposable
 
     private string Tmp(string name) => Path.Combine(_dir, name + ".jsonl");
 
+    [Fact]
+    public void Kitchen_session_overlays_file_updates_and_falls_back_when_it_ends()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var added = new List<SessionSummary>();
+        var updated = new List<SessionSummary>();
+        var removed = new List<string>();
+        catalog.SessionAdded += added.Add;
+        catalog.SessionUpdated += updated.Add;
+        catalog.SessionRemoved += removed.Add;
+        var file = new SessionSummary
+        {
+            Id = "session-1",
+            Provider = "copilot",
+            Cwd = _dir,
+            Summary = "Original",
+            FirstPrompt = "Existing prompt",
+            MessageCount = 1,
+        };
+        catalog.SetFile(file);
+        catalog.SetLiveSessions([Live(file.Id, "calm-kitchen", SessionStatus.Thinking)]);
+        catalog.SetFile(file with { Status = SessionStatus.ExecutingTool, MessageCount = 2 });
+
+        var live = Assert.Single(catalog.Sessions());
+        Assert.True(live.Kitchen);
+        Assert.Equal("calm-kitchen", live.Summary);
+        Assert.Equal(SessionStatus.Thinking, live.Status);
+        Assert.Equal(2, live.MessageCount);
+        Assert.Equal("Existing prompt", live.FirstPrompt);
+        Assert.Single(added);
+
+        catalog.SetLiveSessions([]);
+
+        var fallback = Assert.Single(catalog.Sessions());
+        Assert.Null(fallback.Kitchen);
+        Assert.Equal(SessionStatus.ExecutingTool, fallback.Status);
+        Assert.Equal(2, fallback.MessageCount);
+        Assert.Equal(fallback, updated[^1]);
+        Assert.Empty(removed);
+    }
+
+    [Fact]
+    public void Removing_a_file_session_keeps_live_kitchen_session_until_it_ends()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var removed = new List<string>();
+        catalog.SessionRemoved += removed.Add;
+        var file = new SessionSummary { Id = "session-1", Provider = "copilot", Cwd = _dir };
+        catalog.SetFile(file);
+        catalog.SetLiveSessions([Live(file.Id, "calm-kitchen", SessionStatus.Thinking)]);
+
+        catalog.RemoveFile(file.Id);
+        Assert.True(Assert.Single(catalog.Sessions()).Kitchen);
+        Assert.Empty(removed);
+
+        catalog.SetLiveSessions([]);
+        Assert.Empty(catalog.Sessions());
+        Assert.Equal(["session-1"], removed);
+    }
+
+    [Theory]
+    [InlineData(true, "native")]
+    [InlineData(false, "wsl")]
+    public void Removing_one_file_source_preserves_the_other_after_a_kitchen_ends(bool removeWsl, string remaining)
+    {
+        var catalog = new KitchenSessionCatalog();
+        var native = new SessionSummary { Id = "session-1", Provider = "copilot", Summary = "native" };
+        var wsl = native with { Summary = "wsl", Wsl = true, WslDistro = "Ubuntu" };
+        catalog.SetFile(native);
+        catalog.SetFile(wsl);
+        catalog.SetLiveSessions([Live(native.Id, "kitchen", SessionStatus.Thinking)]);
+
+        catalog.RemoveFile(native.Id, removeWsl ? "Ubuntu" : null);
+        catalog.SetLiveSessions([]);
+
+        Assert.Equal(remaining, Assert.Single(catalog.Sessions()).Summary);
+    }
+
+    [Fact]
+    public void A_reduced_scan_limit_does_not_restore_an_unscanned_file_when_a_kitchen_ends()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var removed = new List<string>();
+        catalog.SessionRemoved += removed.Add;
+        var file = new SessionSummary { Id = "session-1", Provider = "copilot", Summary = "file" };
+        catalog.SetFile(file);
+        catalog.SetLiveSessions([Live(file.Id, "kitchen", SessionStatus.Thinking)]);
+
+        using var scan = catalog.BeginFileScan();
+        catalog.ApplyFileSnapshot(scan, []);
+        catalog.SetLiveSessions([]);
+
+        Assert.Empty(catalog.Sessions());
+        Assert.Equal(["session-1"], removed);
+    }
+
+    [Fact]
+    public void A_file_update_during_a_scan_is_not_discarded_by_the_older_snapshot()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var file = new SessionSummary { Id = "session-1", Provider = "copilot", Summary = "updated" };
+        using var scan = catalog.BeginFileScan();
+
+        catalog.SetFile(file);
+        catalog.ApplyFileSnapshot(scan, []);
+        catalog.SetLiveSessions([Live(file.Id, "kitchen", SessionStatus.Thinking)]);
+        catalog.SetLiveSessions([]);
+
+        Assert.Equal("updated", Assert.Single(catalog.Sessions()).Summary);
+    }
+
+    [Fact]
+    public void A_file_removed_during_a_scan_is_not_restored_from_its_older_snapshot()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var file = new SessionSummary { Id = "session-1", Provider = "copilot" };
+        catalog.SetFile(file);
+        using var scan = catalog.BeginFileScan();
+
+        catalog.RemoveFile(file.Id);
+        var result = catalog.ApplyFileSnapshot(scan, [file]);
+
+        Assert.Empty(result);
+        Assert.Empty(catalog.Sessions());
+    }
+
+    [Fact]
+    public void A_file_removed_during_a_search_is_not_restored_from_its_older_results()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var file = new SessionSummary { Id = "session-1", Provider = "copilot" };
+        catalog.SetFile(file);
+        using var search = catalog.BeginFileScan();
+
+        catalog.RemoveFile(file.Id);
+        var result = catalog.ApplyFileMatches(search, [file]);
+
+        Assert.Empty(result);
+        Assert.Empty(catalog.Sessions());
+    }
+
+    [Fact]
+    public void Stopping_wsl_monitoring_does_not_restore_an_unwatched_file_when_a_kitchen_ends()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var file = new SessionSummary { Id = "session-1", Provider = "copilot", Wsl = true, WslDistro = "Ubuntu" };
+        catalog.SetFile(file);
+        catalog.SetLiveSessions([Live(file.Id, "kitchen", SessionStatus.Thinking)]);
+
+        catalog.ForgetWslFiles();
+        catalog.SetLiveSessions([]);
+
+        Assert.Empty(catalog.Sessions());
+    }
+
+    [Fact]
+    public void Stopping_wsl_monitoring_publishes_removal_for_a_wsl_only_session()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var file = new SessionSummary { Id = "session-1", Provider = "copilot", Wsl = true, WslDistro = "Ubuntu" };
+        catalog.SetFile(file);
+        var removed = new List<string>();
+        catalog.SessionRemoved += removed.Add;
+
+        catalog.ForgetWslFiles();
+
+        Assert.Equal([file.Id], removed);
+        Assert.Empty(catalog.Sessions());
+    }
+
+    [Fact]
+    public void Stopping_wsl_monitoring_keeps_an_unchanged_native_session_without_events()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var native = new SessionSummary { Id = "session-1", Provider = "copilot", Summary = "native" };
+        catalog.SetFile(native with { Wsl = true, WslDistro = "Ubuntu", Summary = "wsl" });
+        catalog.SetFile(native);
+        var updated = new List<SessionSummary>();
+        var removed = new List<string>();
+        catalog.SessionUpdated += updated.Add;
+        catalog.SessionRemoved += removed.Add;
+
+        catalog.ForgetWslFiles();
+
+        Assert.Equal(native, Assert.Single(catalog.Sessions()));
+        Assert.Empty(updated);
+        Assert.Empty(removed);
+    }
+
+    private static SessionSummary Live(string id, string name, string status = SessionStatus.Thinking) =>
+        new() { Id = id, Provider = "copilot", Cwd = "C:\\work", Summary = name, Status = status };
+
+    private static readonly DateTimeOffset LauncherStart = new(2026, 11, 28, 10, 0, 0, TimeSpan.Zero);
+
+    private string WriteKitchen(string id, string status = "starting", int? cliPid = null, int schemaVersion = 1, string? fileId = null, string? workingDirectory = null)
+    {
+        var root = Path.Combine(_dir, "live-sessions");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, (fileId ?? id) + ".json"), JsonSerializer.Serialize(new
+        {
+            schemaVersion, provider = "gizmos-kitchen", sessionId = id, name = "calm-kitchen", cwd = workingDirectory ?? _dir,
+            worktreePath = (string?)null, environment = "release", status,
+            startedAt = "2026-11-28T10:00:01.000Z", updatedAt = "2026-11-28T10:05:00.000Z",
+            launcherProcessId = 100, launcherProcessStart = "2026-11-28T10:00:00.400Z",
+            cliProcessId = cliPid, cliProcessStart = cliPid is null ? null : "2026-11-28T10:00:02.000Z",
+        }));
+        return root;
+    }
+
+    [Fact]
+    public void Kitchen_registry_maps_a_live_entry_to_a_session()
+    {
+        var root = WriteKitchen("session-1");
+        File.WriteAllText(Path.Combine(root, ".abc.tmp"), "{");
+
+        var session = Assert.Single(KitchenLiveRegistry.Read(root, pid => pid == 100 ? LauncherStart : null));
+
+        Assert.Equal("session-1", session.Id);
+        Assert.Equal("copilot", session.Provider);
+        Assert.True(session.Kitchen);
+        Assert.Equal(_dir, session.Cwd);
+        Assert.Equal("calm-kitchen", session.Summary);
+        Assert.Equal(SessionStatus.Idle, session.Status);
+        Assert.Equal(new DateTimeOffset(2026, 11, 28, 10, 5, 0, TimeSpan.Zero).ToUnixTimeMilliseconds(), session.LastActivityTime);
+        Assert.Equal(new DateTimeOffset(2026, 11, 28, 10, 0, 1, TimeSpan.Zero).ToUnixTimeMilliseconds(), session.CreatedAt);
+    }
+
+    [Theory]
+    [InlineData("waitingForUser", SessionStatus.WaitingForUser)]
+    [InlineData("executingTool", SessionStatus.ExecutingTool)]
+    public void Kitchen_registry_keeps_the_reported_status(string status, string expected)
+    {
+        var root = WriteKitchen("session-1", status);
+
+        Assert.Equal(expected, Assert.Single(KitchenLiveRegistry.Read(root, _ => LauncherStart)).Status);
+    }
+
+    [Fact]
+    public void Kitchen_registry_skips_relative_working_directories()
+    {
+        var root = WriteKitchen("relative-cwd", workingDirectory: "relative");
+
+        Assert.Empty(KitchenLiveRegistry.Read(root, _ => LauncherStart));
+    }
+
+    [Fact]
+    public void Kitchen_registry_skips_dead_reused_and_invalid_entries()
+    {
+        var root = WriteKitchen("reused-pid");
+        Assert.Empty(KitchenLiveRegistry.Read(root, _ => LauncherStart.AddSeconds(1.5)));
+        Assert.Empty(KitchenLiveRegistry.Read(root, _ => null));
+
+        File.Delete(Path.Combine(root, "reused-pid.json"));
+        WriteKitchen("cli-dead", cliPid: 200);
+        WriteKitchen("future", schemaVersion: 2);
+        WriteKitchen("renamed", fileId: "other");
+        WriteKitchen("bad-status", "ended");
+        File.WriteAllText(Path.Combine(root, "broken.json"), "{");
+        Assert.Empty(KitchenLiveRegistry.Read(root, pid => pid == 100 ? LauncherStart : null));
+
+        Assert.Single(KitchenLiveRegistry.Read(root, pid => pid == 100 ? LauncherStart : LauncherStart.AddSeconds(1.6)));
+        Assert.Empty(KitchenLiveRegistry.Read(Path.Combine(_dir, "missing"), _ => LauncherStart));
+    }
+
+    [Fact]
+    public void Live_session_snapshot_publishes_only_real_changes()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var added = new List<SessionSummary>();
+        var updated = new List<SessionSummary>();
+        var removed = new List<string>();
+        catalog.SessionAdded += added.Add;
+        catalog.SessionUpdated += updated.Add;
+        catalog.SessionRemoved += removed.Add;
+
+        catalog.SetLiveSessions([Live("a", "one")]);
+        catalog.SetLiveSessions([Live("a", "one")]);
+        catalog.SetLiveSessions([Live("a", "one", SessionStatus.WaitingForUser), Live("b", "two")]);
+        catalog.SetLiveSessions([Live("b", "two")]);
+
+        Assert.Equal(["a", "b"], added.Select(s => s.Id));
+        Assert.Equal(SessionStatus.WaitingForUser, Assert.Single(updated).Status);
+        Assert.Equal(["a"], removed);
+        Assert.True(Assert.Single(catalog.LiveSessions()).Kitchen);
+    }
+
     // ── Ported from tests/unit/main/task-176-ai-session-parser-status.test.ts (GH #118) ──
 
     [Fact]

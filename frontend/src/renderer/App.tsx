@@ -7,6 +7,7 @@ import {
 import { useTerminalStore, getEffectiveCwd, findSessionById, getSessionProvider } from './state/terminal-store';
 import { getTerminalDisplayTitle } from './state/types';
 import { subscribeToExternalTitles } from './utils/external-title-listener';
+import { subscribeToKitchenTerminalRequests } from './utils/kitchen-terminal-listener';
 import { getTerminalEntry } from './terminal-registry';
 import { applyChromeFromTheme } from './utils/theme-presets';
 import type { CopilotSessionSummary } from '../shared/copilot-types';
@@ -61,10 +62,11 @@ const App: React.FC = () => {
   // External titles (TMAX_TITLE_FILE) rename the pane; the focused pane's
   // external title also becomes the window title.
   useEffect(subscribeToExternalTitles, []);
+  useEffect(subscribeToKitchenTerminalRequests, []);
   const focusedExternalTitle = useTerminalStore((s) =>
     s.focusedTerminalId ? s.terminals.get(s.focusedTerminalId)?.externalTitle : undefined);
   useEffect(() => {
-    document.title = focusedExternalTitle ? `${focusedExternalTitle} - tmax` : 'tmax';
+    document.title = focusedExternalTitle ? `${focusedExternalTitle} - tmax.net` : 'tmax.net';
   }, [focusedExternalTitle]);
 
   // Self-heal grid-mode layouts whenever the terminals map changes. If any

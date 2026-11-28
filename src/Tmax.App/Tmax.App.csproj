@@ -9,6 +9,7 @@
     <!-- No console window on Windows; plain executable elsewhere. -->
     <OutputType Condition="$([MSBuild]::IsOSPlatform('Windows')) Or $(RuntimeIdentifier.StartsWith('win'))">WinExe</OutputType>
     <OutputType Condition="'$(OutputType)' == ''">Exe</OutputType>
+    <ApplicationIcon Condition="'$(OutputType)' == 'WinExe'">..\..\assets\icon.ico</ApplicationIcon>
     <Version>0.1.0</Version>
     <!-- GitHub repo whose releases the app updates from, e.g. -p:TmaxUpdateRepo=https://github.com/owner/tmax.net -->
     <FrontendDir>$(MSBuildThisFileDirectory)..\..\frontend\</FrontendDir>
@@ -16,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Tmax.Core\Tmax.Core.csproj" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
     <PackageReference Include="Photino.NET" Version="4.0.16" />
     <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
@@ -25,6 +27,7 @@
     <None Include="..\..\CHANGELOG.md" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\assets\icon.ico" Link="icon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(OutputType)' == 'WinExe'" />
   </ItemGroup>
 
   <!--

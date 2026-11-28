@@ -28,6 +28,8 @@ public sealed class RpcServer(ILogger<RpcServer> logger)
     private readonly ConcurrentDictionary<string, Handler> _handlers = new();
     private readonly ConcurrentDictionary<Guid, Channel<string>> _clients = new();
 
+    public bool HasClients => !_clients.IsEmpty;
+
     public void Handle(string channel, Handler handler)
     {
         if (!_handlers.TryAdd(channel, handler))

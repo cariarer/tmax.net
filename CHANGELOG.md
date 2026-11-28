@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-11-28)
 
-- Fix crash on startup on Windows ("The Photino window is not initialized yet") when the window raised a restore event before its native handle existed
+- Show running Gizmo's Kitchen sessions and their status in AI Sessions
+- Add local MCP tools to open terminals and start Kitchen in a Git worktree
+- Use the tmax icon and the window title "tmax.net"
+- Fix a Windows startup crash when a restore event arrived before the native window handle was initialized
+
+Kitchen session transcripts, history, and resume are not available yet.
 
 ## 0.1.0 (2026-11-27)
 

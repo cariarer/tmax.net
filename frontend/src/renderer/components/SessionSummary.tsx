@@ -130,7 +130,7 @@ const SessionSummary: React.FC = () => {
   const [prompts, setPrompts] = useState<string[]>([]);
   const [loadingPrompts, setLoadingPrompts] = useState(false);
   useEffect(() => {
-    if (!sessionId || !session) { setPrompts([]); return; }
+    if (!sessionId || !session || session.kitchen) { setPrompts([]); return; }
     setLoadingPrompts(true);
     const api = window.terminalAPI as any;
     const fetcher = session.provider === 'claude-code' ? api.getClaudeCodePrompts : api.getCopilotPrompts;
@@ -138,11 +138,11 @@ const SessionSummary: React.FC = () => {
       .then((p: string[] | undefined) => setPrompts(Array.isArray(p) ? p : []))
       .catch(() => setPrompts([]))
       .finally(() => setLoadingPrompts(false));
-  }, [sessionId, session?.provider]);
+  }, [sessionId, session?.provider, session?.kitchen]);
 
   const [copied, setCopied] = useState(false);
 
-  if (!sessionId || !session) return null;
+  if (!sessionId || !session || session.kitchen) return null;
 
   const title = summaryOverride || session.summary || session.id.slice(0, 8);
   const provider = PROVIDER_NAME[session.provider] || session.provider;

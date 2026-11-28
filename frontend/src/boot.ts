@@ -32,7 +32,7 @@ async function boot() {
   Object.defineProperty(window, 'platformInfo', { value: Object.freeze(platformInfo) });
   Object.defineProperty(window, 'terminalAPI', { value: Object.freeze(createTerminalAPI(backend, showTerminalContextMenu)) });
   backend.on('backend:disconnected', () => {
-    document.title = 'tmax - backend disconnected';
+    document.title = 'tmax.net - backend disconnected';
   });
 
   mirrorTitle(backend, key);

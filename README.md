@@ -49,6 +49,41 @@ TMAX_DEV_URL=http://localhost:5995 dotnet run --project src/Tmax.App -p:SkipFron
 
 `--headless` starts only the backend and prints `TMAX_UI_URL=…`, which can be opened in a browser.
 
+### Kitchen integration and MCP
+
+Every running tmax.net instance exposes an MCP server on its own loopback port. Its connection file
+is `<data directory>/mcp/<instance-id>.json` and contains an MCP client configuration under
+`mcpServers.tmax`. The file is private to the current OS user (Windows ACL or Unix mode `0600`)
+and contains a separate per-launch bearer token. Any process running as that user that can read the
+file can use the tools, including opening terminals; do not copy the file or token into logs or share
+them. The server also checks the request host and browser origin.
+
+tmax.net sets `TMAX_MCP_CONFIG` to this **file path** in its panes. On Windows, WSL receives a
+translated path through `WSLENV`. An external Kitchen can discover files in the data directory above.
+Do not silently pick one if multiple instances are running: select the intended instance, and verify
+it is still running and its endpoint responds. Normal shutdown removes its own file; a crash can leave
+a stale one.
+
+Live Kitchen sessions do not come from MCP. tmax.net polls the Kitchen live registry
+`~/GizmosKitchen/live-sessions/<sessionId>.json` every two seconds (schema version 1, provider
+`gizmos-kitchen`; contract in the Gizmo's Kitchen repository under `docs/integrations/tmax-net.md`).
+An entry is shown only while its launcher process, and once set its CLI process, still runs with the
+recorded start time; stale files left by a crash are ignored. Entries with invalid IDs, paths, names or
+statuses are skipped. Live Kitchen sessions appear in AI Sessions, but their transcript and resume
+actions are not inferred from a directory or another session. `TMAX_KITCHEN_LIVE_DIR` overrides the
+registry folder (used by tests).
+
+The MCP tools are:
+
+- `open_terminal(cwd)` opens one terminal pane in a connected tmax.net window. `cwd` must be an
+  existing absolute path on the host OS; relative paths and WSL-only paths are not accepted. A missing
+  window, invalid directory or failed creation returns an error. If the window loses its connection
+  after accepting the request, the outcome is unknown: inspect the window before retrying.
+- `kitchen_start(worktreePath, mode = "auto")` opens a terminal like `open_terminal` in an existing
+  absolute Git worktree root validated by Git and types `kitchen`, `kitchen dev` or `kitchen release`
+  for `auto`, `dev` or `release`. It returns `{ terminalId }` but does not verify that Kitchen
+  started; the session appears once Kitchen writes its registry entry. The request is not replayed
+  when restoring a layout.
 Release builds: `dotnet publish src/Tmax.App -c Release -r <win-x64|osx-arm64|linux-x64> --self-contained`.
 Do not enable Native AOT — on Windows it requires the MSVC linker (Visual Studio).
 
@@ -99,7 +134,8 @@ Known gaps:
 - Turning on a Windows backdrop material from "none" takes effect after a restart (WebView2 limitation).
 - The native window was verified on macOS only; Windows/Linux are covered by CI builds and headless tests.
 
-Next: an MCP server on top of `Tmax.Core`, so agents running in a tmax pane can drive tmax.
+The MCP server exposes terminal opening and Kitchen startup; live Kitchen sessions are read from the
+Kitchen registry and surfaced in AI Sessions.
 
 ## Credits and license
 

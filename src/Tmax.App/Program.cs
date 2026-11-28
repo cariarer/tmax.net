@@ -1,13 +1,18 @@
 using System.Runtime.InteropServices;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using ModelContextProtocol.AspNetCore;
+using Tmax.App.Kitchen;
 using Tmax.App.Rpc;
 using Tmax.App.Updates;
 using Tmax.App.Windows;
 using Velopack;
 using Tmax.Core.Config;
+using Tmax.Core.AiSessions;
 using Tmax.Core.Pty;
 
 namespace Tmax.App;
@@ -24,29 +29,32 @@ public static class Program
         // Frontend dev server (Vite). When set, the window loads it instead of the bundled wwwroot.
         var devUrl = Environment.GetEnvironmentVariable("TMAX_DEV_URL")?.TrimEnd('/');
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var mcpToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        using var connectionFile = new McpConnectionFile(AppPaths.DataDir);
 
-        var app = BuildBackend(token, devUrl);
-        app.StartAsync().GetAwaiter().GetResult();
-        var backendUrl = app.Services.GetRequiredService<IServer>().Features
-            .Get<IServerAddressesFeature>()!.Addresses.First();
-        var port = new Uri(backendUrl).Port;
-
-        // The token travels in the fragment, which browsers never send over the network or into logs.
-        var fragment = $"port={port}&token={token}";
-        var uiUrl = $"{devUrl ?? backendUrl}/#{fragment}";
-        var windows = app.Services.GetRequiredService<WindowManager>();
-
-        // Ctrl+C / SIGTERM / host shutdown: close the window so WaitForClose returns and we exit cleanly.
-        using var sigTerm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; Shutdown(); });
-        using var sigInt = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; Shutdown(); });
-        void Shutdown()
-        {
-            if (windows.HasWindows) windows.CloseMain();
-            else app.Lifetime.StopApplication();
-        }
-
+        var app = BuildBackend(token, devUrl, mcpToken, connectionFile.Path);
         try
         {
+            app.StartAsync().GetAwaiter().GetResult();
+            var backendUrl = app.Services.GetRequiredService<IServer>().Features
+                .Get<IServerAddressesFeature>()!.Addresses.First();
+            connectionFile.Publish($"{backendUrl}/mcp", mcpToken);
+            var port = new Uri(backendUrl).Port;
+
+            // The token travels in the fragment, which browsers never send over the network or into logs.
+            var fragment = $"port={port}&token={token}";
+            var uiUrl = $"{devUrl ?? backendUrl}/#{fragment}";
+            var windows = app.Services.GetRequiredService<WindowManager>();
+
+            // Ctrl+C / SIGTERM / host shutdown: close the window so WaitForClose returns and we exit cleanly.
+            using var sigTerm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; Shutdown(); });
+            using var sigInt = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; Shutdown(); });
+            void Shutdown()
+            {
+                if (windows.HasWindows) windows.CloseMain();
+                else app.Lifetime.StopApplication();
+            }
+
             if (headless)
             {
                 // Backend only: open the URL in a normal browser (handy for frontend work and tests).
@@ -59,7 +67,9 @@ public static class Program
                 // Dev/test aid only: lets scripts connect to a desktop instance. Off unless explicitly set.
                 if (Environment.GetEnvironmentVariable("TMAX_PRINT_URL") == "1") Console.WriteLine($"TMAX_UI_URL={uiUrl}");
                 windows.RunMain(devUrl ?? backendUrl, fragment, devTools: devUrl is not null,
-                    iconFile: Path.Combine(AppContext.BaseDirectory, "wwwroot", "icon.png"),
+                    iconFile: OperatingSystem.IsWindows()
+                        ? Path.Combine(AppContext.BaseDirectory, "icon.ico")
+                        : Path.Combine(AppContext.BaseDirectory, "wwwroot", "icon.png"),
                     material: app.Services.GetRequiredService<ConfigStore>().Get<string>("backgroundMaterial") ?? "none");
             }
         }
@@ -71,7 +81,7 @@ public static class Program
         return 0;
     }
 
-    private static WebApplication BuildBackend(string token, string? devUrl)
+    private static WebApplication BuildBackend(string token, string? devUrl, string mcpToken, string mcpConfigPath)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -81,6 +91,12 @@ public static class Program
         // Loopback only, OS-assigned port: nothing outside this machine can reach the terminals.
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddSingleton<RpcServer>();
+        builder.Services.AddSingleton<KitchenSessionCatalog>();
+        builder.Services.AddSingleton<KitchenTerminalRequests>();
+        builder.Services.AddHostedService<KitchenLiveSessionWatcher>();
+        builder.Services.AddMcpServer()
+            .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
+            .WithTools<KitchenMcpTools>();
         builder.Services.AddSingleton<WindowManager>();
         builder.Services.AddSingleton<UpdateService>();
         builder.Services.AddSingleton(_ => new ConfigStore());
@@ -94,12 +110,13 @@ public static class Program
             var titles = new PaneTitleFiles(
                 PaneTitleFiles.PrepareProcessDir(Path.Combine(AppPaths.DataDir, "pane-titles")),
                 (id, title) => rpc.Broadcast(PtyChannels.ExternalTitle, id, title));
-            return new PtyManager(() => sp.GetRequiredService<ConfigStore>().Shells, titles);
+            return new PtyManager(() => sp.GetRequiredService<ConfigStore>().Shells, titles, mcpConfigPath);
         });
 
         var app = builder.Build();
         var rpc = app.Services.GetRequiredService<RpcServer>();
         var pty = app.Services.GetRequiredService<PtyManager>();
+        _ = app.Services.GetRequiredService<KitchenTerminalRequests>();
         var config = app.Services.GetRequiredService<ConfigStore>();
         PtyChannels.Register(rpc, pty);
         PlatformChannels.Register(rpc, pty);
@@ -112,11 +129,22 @@ public static class Program
         WindowChannels.Register(rpc, app.Services.GetRequiredService<WindowManager>(), config);
         BacklogChannels.Register(rpc, app.Services.GetRequiredService<WindowManager>());
         AiSessionChannels.Register(rpc, config, app.Services.GetRequiredService<SessionStore>(), pty,
-            app.Services.GetRequiredService<WindowManager>(), app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("ai-sessions"));
+            app.Services.GetRequiredService<WindowManager>(), app.Services.GetRequiredService<KitchenSessionCatalog>(),
+            app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("ai-sessions"));
         var updates = app.Services.GetRequiredService<UpdateService>();
         VersionChannels.Register(rpc, updates);
         updates.Start();
 
+        app.Use(async (ctx, next) =>
+        {
+            if (ctx.Request.Path.StartsWithSegments("/mcp") && !IsMcpAuthorized(ctx, mcpToken))
+            {
+                ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            await next();
+        });
+        app.MapMcp("/mcp");
         app.UseWebSockets();
         app.Map("/ws", async (HttpContext ctx) =>
         {
@@ -151,6 +179,20 @@ public static class Program
 
         var self = $"{ctx.Request.Scheme}://{ctx.Request.Host}";
         return origin == self || (devUrl is not null && origin == devUrl);
+    }
+
+    private static bool IsMcpAuthorized(HttpContext ctx, string token)
+    {
+        if (ctx.Connection.RemoteIpAddress is not { } remote || !IPAddress.IsLoopback(remote) ||
+            ctx.Request.Host.Host != "127.0.0.1" || ctx.Request.Host.Port != ctx.Connection.LocalPort)
+            return false;
+        if (ctx.Request.Headers.Authorization.Count != 1 ||
+            !AuthenticationHeaderValue.TryParse(ctx.Request.Headers.Authorization.ToString(), out var authorization) ||
+            !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) ||
+            !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(authorization.Parameter ?? ""), Encoding.UTF8.GetBytes(token)))
+            return false;
+        var origins = ctx.Request.Headers.Origin;
+        return origins.Count == 0 || (origins.Count == 1 && origins.ToString() == $"http://127.0.0.1:{ctx.Connection.LocalPort}");
     }
 }
 

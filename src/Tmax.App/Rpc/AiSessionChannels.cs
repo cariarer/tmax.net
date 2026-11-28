@@ -9,7 +9,8 @@ namespace Tmax.App.Rpc;
 /// <summary>Copilot / Claude Code session channels and their events (original main.ts AI handlers).</summary>
 public static class AiSessionChannels
 {
-    public static void Register(RpcServer rpc, ConfigStore config, SessionStore sessions, PtyManager pty, WindowManager windows, ILogger logger)
+    public static void Register(RpcServer rpc, ConfigStore config, SessionStore sessions, PtyManager pty,
+        WindowManager windows, KitchenSessionCatalog kitchen, ILogger logger)
     {
         var copilot = new CopilotMonitor();
         var claude = new ClaudeCodeMonitor();
@@ -52,11 +53,15 @@ public static class AiSessionChannels
                 rpc.Broadcast($"{prefix}:sessionRemoved", id);
             };
         }
-        Wire(copilot, "copilot");
+        Wire(kitchen, "copilot");
         Wire(claude, "claude-code");
-        wsl.CopilotAdded += s => rpc.Broadcast("copilot:sessionAdded", s);
-        wsl.CopilotUpdated += s => { rpc.Broadcast("copilot:sessionUpdated", s); notifier.OnSessionUpdated(s); };
-        wsl.CopilotRemoved += id => rpc.Broadcast("copilot:sessionRemoved", id);
+        copilot.SessionAdded += kitchen.SetFile;
+        copilot.SessionUpdated += kitchen.SetFile;
+        copilot.SessionRemoved += id => kitchen.RemoveFile(id);
+        wsl.CopilotAdded += kitchen.SetFile;
+        wsl.CopilotUpdated += kitchen.SetFile;
+        wsl.CopilotRemoved += kitchen.RemoveFile;
+        wsl.CopilotStopped += kitchen.ForgetWslFiles;
         wsl.ClaudeAdded += s => rpc.Broadcast("claude-code:sessionAdded", s);
         wsl.ClaudeUpdated += s => { rpc.Broadcast("claude-code:sessionUpdated", s); notifier.OnSessionUpdated(s); };
         wsl.ClaudeRemoved += id => rpc.Broadcast("claude-code:sessionRemoved", id);
@@ -82,14 +87,35 @@ public static class AiSessionChannels
         rpc.Handle("copilot:listSessions", (a, _) => Task.Run<object?>(() =>
         {
             var cap = a.Opt<int?>(0) ?? 50;
+            using var scan = kitchen.BeginFileScan();
             var native = copilot.Scan(cap);
             var fromWsl = wsl.ScanCopilot(cap);
-            return new SessionList(Combine(native, fromWsl, cap), copilot.LastTotalEligible + fromWsl.Count, copilot.DbAvailable == true);
+            var files = native.Concat(fromWsl).ToList();
+            var current = kitchen.ApplyFileSnapshot(scan, files);
+            var live = current.Where(s => s.Kitchen == true).ToList();
+            var effective = live.OrderByDescending(s => s.LastActivityTime)
+                .Concat(current.Where(s => s.Kitchen != true).OrderByDescending(s => s.LastActivityTime)
+                    .Take(Math.Max(cap, 0))).ToList();
+            var extra = live.Count(s => files.All(f => f.Id != s.Id));
+            return new SessionList(effective, copilot.LastTotalEligible + fromWsl.Count + extra, copilot.DbAvailable == true);
         }));
         rpc.Handle("copilot:getSession", (a, _) =>
             Task.FromResult<object?>(copilot.Get(a.Get<string>(0)) ?? wsl.GetCopilot(a.Get<string>(0))));
-        rpc.Handle("copilot:searchSessions", (a, _) =>
-            Task.Run<object?>(() => copilot.Search(a.Get<string>(0)).Concat(wsl.SearchCopilot(a.Get<string>(0))).ToList()));
+        rpc.Handle("copilot:searchSessions", (a, _) => Task.Run<object?>(() =>
+        {
+            var query = a.Get<string>(0);
+            using var scan = kitchen.BeginFileScan();
+            var files = copilot.Search(query).Concat(wsl.SearchCopilot(query)).ToList();
+            var current = kitchen.ApplyFileMatches(scan, files).ToDictionary(s => s.Id);
+            var tokens = AndFilter.Tokenize(query);
+            var live = current.Values.Where(s => s.Kitchen == true).ToList();
+            var matchedIds = files.Select(s => s.Id).ToHashSet();
+            var matches = live.Where(s => matchedIds.Contains(s.Id) ||
+                (tokens.Count > 0 && AndFilter.MatchesAll($"{s.Id}\n{s.Summary}\n{s.Cwd}".ToLowerInvariant(), tokens))).ToList();
+            var fileMatches = files.Select(s => current.GetValueOrDefault(s.Id)).OfType<SessionSummary>()
+                .Where(s => s.Kitchen != true).DistinctBy(s => s.Id);
+            return matches.Concat(fileMatches).ToList();
+        }));
         rpc.Handle("copilot:searchPrompts", (a, _) => Task.Run<object?>(() => copilot.Db.SearchPrompts(a.Get<string>(0))));
         rpc.Handle("copilot:getRecentPrompts", (a, _) => Task.Run<object?>(() => copilot.Db.RecentPrompts(a.Opt<int?>(0) ?? 300)));
         rpc.Handle("copilot:startWatching", (_, _) => { copilot.StartWatching(); return Task.CompletedTask; });

@@ -82,6 +82,7 @@ const TranscriptPanel: React.FC = () => {
     [aiSessionId, copilotSessions, claudeCodeSessions],
   );
   const provider: 'copilot' | 'claude-code' = sess?.provider === 'claude-code' ? 'claude-code' : 'copilot';
+  const isKitchen = sess?.kitchen === true;
   const title = sess?.summary || (aiSessionId ? aiSessionId.slice(0, 8) : '');
 
   const [msgs, setMsgs] = useState<Msg[] | null>(null);
@@ -118,7 +119,7 @@ const TranscriptPanel: React.FC = () => {
 
   // Load + live poll the focused session's transcript.
   useEffect(() => {
-    if (!open || !aiSessionId) { setMsgs(null); return; }
+    if (!open || !aiSessionId || isKitchen) { setMsgs(null); return; }
     let cancelled = false;
     sigRef.current = '';
     initialScrolledForRef.current = null;
@@ -158,7 +159,7 @@ const TranscriptPanel: React.FC = () => {
     fetchOnce(true);
     const timer = setInterval(() => fetchOnce(false), POLL_MS);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [open, aiSessionId, provider]);
+  }, [open, aiSessionId, provider, isKitchen]);
 
   // First-render jump: when a session's messages first hit the DOM, scroll the
   // body to the bottom so opening the transcript on a long conversation lands
@@ -305,11 +306,11 @@ const TranscriptPanel: React.FC = () => {
         <div className="transcript-titles">
           <span className="transcript-title">{title || 'Transcript'}</span>
           <span className="transcript-sub">
-            {aiSessionId ? (isCopilot ? 'Copilot' : 'Claude Code') : 'No AI session in focused pane'}
+            {aiSessionId ? (isKitchen ? 'Kitchen' : isCopilot ? 'Copilot' : 'Claude Code') : 'No AI session in focused pane'}
             {aiSessionId && msgs ? ` · ${msgs.length} message${msgs.length === 1 ? '' : 's'}` : ''}
           </span>
         </div>
-        {aiSessionId && (
+        {aiSessionId && !isKitchen && (
           <button
             className={`transcript-search-toggle${searchOpen ? ' active' : ''}`}
             onClick={() => setSearchOpen((v) => !v)}
@@ -319,7 +320,7 @@ const TranscriptPanel: React.FC = () => {
         )}
         <button className="transcript-close" onClick={close} title="Close (Esc)" aria-label="Close">&#10005;</button>
       </div>
-      {aiSessionId && searchOpen && (
+      {aiSessionId && !isKitchen && searchOpen && (
         <div className="transcript-search">
           <input
             ref={searchInputRef}
@@ -340,14 +341,15 @@ const TranscriptPanel: React.FC = () => {
         {!aiSessionId && (
           <div className="transcript-empty">Focus an AI session pane (Copilot or Claude Code) to see its transcript.</div>
         )}
-        {aiSessionId && msgs === null && <div className="transcript-empty">Loading transcript…</div>}
-        {aiSessionId && msgs !== null && msgs.length === 0 && (
+        {isKitchen && <div className="transcript-empty">Kitchen transcripts are not available in tmax.net.</div>}
+        {aiSessionId && !isKitchen && msgs === null && <div className="transcript-empty">Loading transcript…</div>}
+        {aiSessionId && !isKitchen && msgs !== null && msgs.length === 0 && (
           <div className="transcript-empty">No messages found for this session.</div>
         )}
-        {query.trim() && msgs && matches.length === 0 && (
+        {!isKitchen && query.trim() && msgs && matches.length === 0 && (
           <div className="transcript-empty">No messages match “{query.trim()}”.</div>
         )}
-        {groups.map((g) => (
+        {!isKitchen && groups.map((g) => (
           <div className="transcript-group" key={g.day}>
             <div className="transcript-day">{g.day}</div>
             {g.items.map(({ m, gi }) => {

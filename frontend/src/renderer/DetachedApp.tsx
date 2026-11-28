@@ -169,7 +169,7 @@ const DetachedApp: React.FC<DetachedAppProps> = ({ terminalId }) => {
       });
 
       const detachedTitle = observeDetachedTitle(terminalId, (title, isExternal) => {
-        document.title = isExternal ? `${title} - tmax` : `tmax - ${title}`;
+        document.title = isExternal ? `${title} - tmax.net` : `tmax.net - ${title}`;
         setTitle(title);
       });
       const titleDisposable = term.onTitleChange(detachedTitle.setBaseTitle);

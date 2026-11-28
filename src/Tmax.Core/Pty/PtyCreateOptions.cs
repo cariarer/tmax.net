@@ -17,6 +17,9 @@ public sealed record PtyCreateOptions
 
     public string? Cwd { get; init; }
 
+    /// <summary>Reject a missing or non-absolute native working directory instead of using home.</summary>
+    public bool RequireCwd { get; init; }
+
     public IReadOnlyDictionary<string, string>? Env { get; init; }
 
     /// <summary>Windows only: run the WSL distro with this name (Cwd is then a Linux path).</summary>
