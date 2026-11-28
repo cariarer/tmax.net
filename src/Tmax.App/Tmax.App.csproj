@@ -16,6 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Tmax.Core.Tests" />
     <ProjectReference Include="..\Tmax.Core\Tmax.Core.csproj" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
     <PackageReference Include="Photino.NET" Version="4.0.16" />

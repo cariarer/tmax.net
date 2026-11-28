@@ -116,9 +116,9 @@ public static class Program
         var app = builder.Build();
         var rpc = app.Services.GetRequiredService<RpcServer>();
         var pty = app.Services.GetRequiredService<PtyManager>();
-        _ = app.Services.GetRequiredService<KitchenTerminalRequests>();
+        var kitchenTerminals = app.Services.GetRequiredService<KitchenTerminalRequests>();
         var config = app.Services.GetRequiredService<ConfigStore>();
-        PtyChannels.Register(rpc, pty);
+        PtyChannels.Register(rpc, pty, kitchenTerminals);
         PlatformChannels.Register(rpc, pty);
         var diag = app.Services.GetRequiredService<DiagLog>();
         diag.Log("app:start", new { version = typeof(Program).Assembly.GetName().Version?.ToString(), os = Environment.OSVersion.ToString() });

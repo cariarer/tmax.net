@@ -35,14 +35,8 @@ public sealed class KitchenMcpTools
         [Description("auto (kitchen picks dev in the Gizmo repository, else release), dev or release.")] string mode = "auto",
         CancellationToken cancellationToken = default)
     {
-        // The kitchen shim uses the terminal's cwd as worktree, so no path is typed into the shell.
-        var command = mode switch
-        {
-            "auto" => "kitchen",
-            "dev" => "kitchen dev",
-            "release" => "kitchen release",
-            _ => throw new McpException("Mode must be auto, dev or release."),
-        };
+        if (mode is not ("auto" or "dev" or "release"))
+            throw new McpException("Mode must be auto, dev or release.");
         try
         {
             if (string.IsNullOrWhiteSpace(worktreePath) || !Path.IsPathFullyQualified(worktreePath) ||
@@ -66,7 +60,7 @@ public sealed class KitchenMcpTools
                     comparison))
                 throw new McpException("worktreePath must be the root of an existing Git worktree.");
 
-            return new { terminalId = await requests.OpenAsync(worktreePath, command, cancellationToken) };
+            return new { terminalId = await requests.OpenAsync(worktreePath, mode, cancellationToken) };
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {

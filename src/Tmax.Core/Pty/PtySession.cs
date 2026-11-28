@@ -32,9 +32,17 @@ public sealed class PtySession : IAsyncDisposable
     public PtyStats Stats => new(Info.Pid, Interlocked.Read(ref _writeCount), Interlocked.Read(ref _lastWriteTime),
         Interlocked.Read(ref _dataCount), Interlocked.Read(ref _lastDataTime), Interlocked.Read(ref _dataBytes));
 
-    public async Task WriteAsync(string data, CancellationToken ct = default)
+    public Task WriteAsync(string data, CancellationToken ct = default) => WriteAsync(data, false, ct);
+
+    public Task WriteRequiredAsync(string data, CancellationToken ct = default) => WriteAsync(data, true, ct);
+
+    private async Task WriteAsync(string data, bool required, CancellationToken ct)
     {
-        if (HasExited) return;
+        if (HasExited)
+        {
+            if (required) throw new InvalidOperationException("The terminal has already exited.");
+            return;
+        }
         Interlocked.Increment(ref _writeCount);
         Interlocked.Exchange(ref _lastWriteTime, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var bytes = Encoding.UTF8.GetBytes(data);
@@ -48,6 +56,7 @@ public sealed class PtySession : IAsyncDisposable
         // PTY then fails with EBADF, which .NET surfaces as UnauthorizedAccessException.
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException)
         {
+            if (required) throw new InvalidOperationException("Could not write to the terminal.", ex);
         }
         finally
         {

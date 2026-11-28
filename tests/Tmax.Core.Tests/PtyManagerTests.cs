@@ -47,12 +47,14 @@ public class PtyManagerTests
         manager.Exited += (id, _) => { exits.Add(id); exited.TrySetResult(); };
 
         await manager.CreateAsync(new PtyCreateOptions { Id = "t2" });
+        var session = manager.Get("t2")!;
         await manager.WriteAsync("t2", "exit\r");
 
         await exited.Task.WaitAsync(Timeout);
         await Task.Delay(300); // give a potential duplicate exit event a chance to show up
         Assert.Single(exits);
         Assert.Null(manager.Get("t2"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.WriteRequiredAsync("\r"));
     }
 
     [Fact]

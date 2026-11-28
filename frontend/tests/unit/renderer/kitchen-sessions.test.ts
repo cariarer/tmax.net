@@ -43,6 +43,8 @@ beforeEach(() => {
     terminals: new Map([['pane-1', { ...pane }]]),
     focusedTerminalId: 'pane-1',
     copilotSessions: [],
+    copilotSearchQuery: '',
+    copilotSearching: false,
     claudeCodeSessions: [],
     sessionNameOverrides: {},
     sessionLifecycleOverrides: {},
@@ -85,7 +87,6 @@ test.each([
   ['load more', () => useTerminalStore.getState().loadMoreSessions(25)],
   ['load all', () => useTerminalStore.getState().loadAllSessions()],
   ['clear search', () => useTerminalStore.getState().searchCopilotSessions('')],
-  ['search', () => useTerminalStore.getState().searchCopilotSessions('Kitchen')],
 ])('%s preserves session events received while the response is pending', async (_label, load) => {
   const removed = { ...kitchen, id: 'removed' };
   const old = { ...kitchen, id: 'changed', summary: 'Old name' };
@@ -110,6 +111,113 @@ test.each([
     expect.arrayContaining([updated, kitchen]),
   );
   expect(useTerminalStore.getState().copilotSessions.some(session => session.id === removed.id)).toBe(false);
+});
+
+test('a session event that does not match an in-flight search is not added to the results', async () => {
+  let resolve!: (value: typeof kitchen[]) => void;
+  const response = new Promise<typeof kitchen[]>(r => { resolve = r; });
+  Object.assign(window.terminalAPI, { searchCopilotSessions: () => response });
+
+  const loading = useTerminalStore.getState().searchCopilotSessions('Kitchen');
+  useTerminalStore.getState().addCopilotSession({ ...kitchen, id: 'unrelated', summary: 'Other' });
+  resolve([kitchen]);
+  await loading;
+
+  expect(useTerminalStore.getState().copilotSessions.map(session => session.id)).toEqual([kitchen.id]);
+});
+
+test('session events refresh search membership through the backend', async () => {
+  vi.useFakeTimers();
+  try {
+    const matching = { ...kitchen, id: 'matching' };
+    const search = vi.fn()
+      .mockResolvedValueOnce([kitchen])
+      .mockResolvedValueOnce([kitchen, matching])
+      .mockResolvedValueOnce([matching]);
+    Object.assign(window.terminalAPI, { searchCopilotSessions: search });
+    await useTerminalStore.getState().searchCopilotSessions('Kitchen');
+
+    useTerminalStore.getState().addCopilotSession({ ...kitchen, id: 'unrelated', summary: 'Other' });
+    useTerminalStore.getState().addCopilotSession(matching);
+    expect(useTerminalStore.getState().copilotSessions.map(session => session.id)).toEqual([kitchen.id]);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(useTerminalStore.getState().copilotSessions.map(session => session.id)).toEqual([kitchen.id, matching.id]);
+    useTerminalStore.getState().updateCopilotSession({ ...kitchen, summary: 'Other' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(useTerminalStore.getState().copilotSessions.map(session => session.id)).toEqual([matching.id]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('events during a slow search wait for its response before refreshing', async () => {
+  vi.useFakeTimers();
+  try {
+    let resolve!: (value: typeof kitchen[]) => void;
+    const response = new Promise<typeof kitchen[]>(r => { resolve = r; });
+    const search = vi.fn().mockReturnValueOnce(response).mockResolvedValueOnce([kitchen]);
+    Object.assign(window.terminalAPI, { searchCopilotSessions: search });
+    const loading = useTerminalStore.getState().searchCopilotSessions('Kitchen');
+    useTerminalStore.getState().addCopilotSession({ ...kitchen, id: 'new' });
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(search).toHaveBeenCalledTimes(1);
+    resolve([kitchen]);
+    await loading;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(search).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a late response does not replace results for a newer search', async () => {
+  let resolve!: (value: typeof kitchen[]) => void;
+  const first = new Promise<typeof kitchen[]>(r => { resolve = r; });
+  const newer = { ...kitchen, id: 'newer' };
+  const search = vi.fn().mockReturnValueOnce(first).mockResolvedValueOnce([newer]);
+  Object.assign(window.terminalAPI, { searchCopilotSessions: search });
+
+  const oldSearch = useTerminalStore.getState().searchCopilotSessions('old');
+  await useTerminalStore.getState().searchCopilotSessions('new');
+  resolve([kitchen]);
+  await oldSearch;
+
+  expect(useTerminalStore.getState().copilotSessions).toEqual([newer]);
+});
+
+test('a late unfiltered load does not replace active search results', async () => {
+  let resolve!: (value: { sessions: typeof kitchen[]; totalEligible: number }) => void;
+  const response = new Promise<{ sessions: typeof kitchen[]; totalEligible: number }>(r => { resolve = r; });
+  Object.assign(window.terminalAPI, {
+    listCopilotSessions: () => response,
+    searchCopilotSessions: async () => [kitchen],
+  });
+
+  const loading = useTerminalStore.getState().loadCopilotSessions();
+  await useTerminalStore.getState().searchCopilotSessions('Kitchen');
+  resolve({ sessions: [{ ...kitchen, id: 'unrelated' }], totalEligible: 1 });
+  await loading;
+
+  expect(useTerminalStore.getState().copilotSessions).toEqual([kitchen]);
+});
+
+test('a search keeps updates and removals while results are pending', async () => {
+  let resolve!: (value: typeof kitchen[]) => void;
+  const response = new Promise<typeof kitchen[]>(r => { resolve = r; });
+  Object.assign(window.terminalAPI, { searchCopilotSessions: () => response });
+  const removed = { ...kitchen, id: 'removed' };
+  const updated = { ...kitchen, status: 'waitingForUser' as const };
+
+  const loading = useTerminalStore.getState().searchCopilotSessions('Kitchen');
+  useTerminalStore.getState().updateCopilotSession(updated);
+  useTerminalStore.getState().removeCopilotSession(removed.id);
+  resolve([kitchen, removed]);
+  await loading;
+
+  expect(useTerminalStore.getState().copilotSessions).toEqual([updated]);
 });
 
 test('a reported kitchen does not open a file-based transcript', () => {

@@ -102,7 +102,14 @@ public sealed partial class PtyManager : IAsyncDisposable
 
     public PtySession? Get(string id) => _sessions.GetValueOrDefault(id);
 
-    public async Task<PtyInfo> CreateAsync(PtyCreateOptions opts, CancellationToken ct = default)
+    public Task<PtyInfo> CreateAsync(PtyCreateOptions opts, CancellationToken ct = default) =>
+        CreateAsync(opts, null, ct);
+
+    /// <summary>Starts a backend-selected profile; never pass a profile supplied by a transport client.</summary>
+    public Task<PtyInfo> CreateTrustedAsync(PtyCreateOptions opts, ShellProfile profile, CancellationToken ct = default) =>
+        CreateAsync(opts, profile, ct);
+
+    private async Task<PtyInfo> CreateAsync(PtyCreateOptions opts, ShellProfile? trustedProfile, CancellationToken ct)
     {
         if (!IdPattern().IsMatch(opts.Id))
             throw new ArgumentException($"Invalid pane id: {opts.Id}");
@@ -112,7 +119,7 @@ public sealed partial class PtyManager : IAsyncDisposable
             string.IsNullOrWhiteSpace(opts.Cwd) || !Path.IsPathFullyQualified(opts.Cwd) || !Directory.Exists(opts.Cwd)))
             throw new ArgumentException("An existing absolute native working directory is required.");
 
-        var profile = ResolveProfile(opts.ShellPath);
+        var profile = trustedProfile ?? ResolveProfile(opts.ShellPath);
         var cols = Math.Clamp(opts.Cols, 1, 500);
         var rows = Math.Clamp(opts.Rows, 1, 200);
         var shellName = Path.GetFileName(profile.Path).ToLowerInvariant();

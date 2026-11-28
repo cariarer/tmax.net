@@ -79,11 +79,12 @@ The MCP tools are:
   existing absolute path on the host OS; relative paths and WSL-only paths are not accepted. A missing
   window, invalid directory or failed creation returns an error. If the window loses its connection
   after accepting the request, the outcome is unknown: inspect the window before retrying.
-- `kitchen_start(worktreePath, mode = "auto")` opens a terminal like `open_terminal` in an existing
-  absolute Git worktree root validated by Git and types `kitchen`, `kitchen dev` or `kitchen release`
-  for `auto`, `dev` or `release`. It returns `{ terminalId }` but does not verify that Kitchen
-  started; the session appears once Kitchen writes its registry entry. The request is not replayed
-  when restoring a layout.
+- `kitchen_start(worktreePath, mode = "auto")` opens a PowerShell 7 terminal without shell profiles
+  and runs the installed `~/GizmosKitchen/bin/kitchen.ps1` with an explicit, Git-validated worktree
+  root and optional `dev` or `release` mode. It requires `pwsh` on an absolute `PATH` entry.
+  `TMAX_KITCHEN_ROOT` can override the installation root with an absolute path. It returns
+  `{ terminalId }` but does not verify that Kitchen started; the session appears once Kitchen writes
+  its registry entry. The request is not replayed when restoring a layout.
 Release builds: `dotnet publish src/Tmax.App -c Release -r <win-x64|osx-arm64|linux-x64> --self-contained`.
 Do not enable Native AOT — on Windows it requires the MSVC linker (Visual Studio).
 

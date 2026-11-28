@@ -8,10 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const exe = join(root, 'src', 'Tmax.App', 'bin', 'Debug', 'net10.0', process.platform === 'win32' ? 'tmax.exe' : 'tmax');
+const exe = join(root, 'src', 'Tmax.App', 'bin', process.env.TMAX_TEST_CONFIGURATION ?? 'Debug', 'net10.0', process.platform === 'win32' ? 'tmax.exe' : 'tmax');
 const dataDir = mkdtempSync(join(tmpdir(), 'tmax-kitchen-test-'));
 const windows = process.platform === 'win32';
-const repoDir = join(dataDir, 'repo');
+const repoDir = join(dataDir, "repo '&%!");
 const fakeWorktree = join(dataDir, 'fake-worktree');
 const linkedWorktree = join(dataDir, 'linked-worktree');
 mkdirSync(repoDir);
@@ -21,17 +21,27 @@ execFileSync('git', ['-C', repoDir, 'worktree', 'add', '--quiet', '-b', 'kitchen
 mkdirSync(join(fakeWorktree, '.git'), { recursive: true });
 const launcher = join(dataDir, windows ? 'kitchen.cmd' : 'kitchen');
 writeFileSync(launcher, windows
-  ? '@echo off\r\necho kitchen-test-started\r\necho mcp-config=%TMAX_MCP_CONFIG%\r\n'
-  : '#!/bin/sh\nprintf "kitchen-test-started\\nmcp-config=%s\\n" "$TMAX_MCP_CONFIG"\n');
+  ? '@echo off\r\necho wrong-kitchen-executed\r\n'
+  : '#!/bin/sh\nprintf "wrong-kitchen-executed\\n"\n');
 if (!windows) chmodSync(launcher, 0o700);
+const worktreeLauncher = join(repoDir, windows ? 'kitchen.cmd' : 'kitchen');
+writeFileSync(worktreeLauncher, windows
+  ? '@echo off\r\necho wrong-kitchen-executed\r\n'
+  : '#!/bin/sh\nprintf "wrong-kitchen-executed\\n"\n');
+if (!windows) chmodSync(worktreeLauncher, 0o700);
+const kitchenRoot = join(dataDir, "Kitchen space '&%");
+mkdirSync(join(kitchenRoot, 'bin'), { recursive: true });
+writeFileSync(join(kitchenRoot, 'bin', 'kitchen.ps1'),
+  'Write-Output "kitchen-test-started"\nWrite-Output "launch-args=$($args -join \'|\')"\nWrite-Output "worktree=$($args[-1])"\nWrite-Output "mcp-config=$env:TMAX_MCP_CONFIG"\n');
 const shell = windows ? process.env.ComSpec : '/bin/sh';
 writeFileSync(join(dataDir, 'tmax-config.json'), JSON.stringify({
   defaultShellId: 'smoke',
-  shells: [{ id: 'smoke', name: 'Test shell', path: shell, args: windows ? ['/d', '/q'] : [] }],
+  shells: [{ id: 'smoke', name: 'Test shell', path: shell,
+    args: windows ? ['/d', '/q', '/k', `cd /d "${dataDir}"`] : ['-c', `cd '${dataDir}'; exec /bin/sh`] }],
 }));
 const liveDir = join(dataDir, 'live-sessions');
 mkdirSync(liveDir);
-const hostEnv = { ...process.env, TMAX_DATA_DIR: dataDir, TMAX_KITCHEN_LIVE_DIR: liveDir, ENV: '', BASH_ENV: '' };
+const hostEnv = { ...process.env, TMAX_DATA_DIR: dataDir, TMAX_KITCHEN_LIVE_DIR: liveDir, TMAX_KITCHEN_ROOT: kitchenRoot, ENV: '', BASH_ENV: '' };
 const pathKey = Object.keys(hostEnv).find(key => key.toLowerCase() === 'path') ?? 'PATH';
 hostEnv[pathKey] = `${dataDir}${delimiter}${hostEnv[pathKey] ?? ''}`;
 const host = spawn(exe, ['--headless'], {
@@ -204,7 +214,7 @@ try {
 
   const previousRequests = events.filter(event => event.channel === 'kitchen:openTerminal').length;
   const previousRequests2 = events2.filter(event => event.channel === 'kitchen:openTerminal').length;
-  const opening = callTool('kitchen_start', { worktreePath: repoDir });
+  const opening = callTool('kitchen_start', { worktreePath: repoDir, mode: 'release' });
   await waitFor(() => events.filter(event => event.channel === 'kitchen:openTerminal').length > previousRequests);
   await waitFor(() => events2.filter(event => event.channel === 'kitchen:openTerminal').length > previousRequests2);
   const requestId = events.filter(event => event.channel === 'kitchen:openTerminal').at(-1).args[0];
@@ -215,10 +225,24 @@ try {
   assert.equal(claims.filter(Boolean).length, 1, 'Only one window may claim a terminal request');
   const claim = claims.find(Boolean);
   const winner = claims[0] ? invoke : invoke2;
-  const created = await winner('pty:create', {
+  const createOptions = {
     id: claim.paneId, shellPath: '', cwd: claim.cwd, requireCwd: true, cols: 80, rows: 24,
-  });
+  };
+  const attempts = await Promise.allSettled([
+    winner('pty:create', createOptions), winner('pty:create', createOptions),
+  ]);
+  assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1, 'Only one PTY may use a claimed kitchen request');
+  const created = attempts.find(attempt => attempt.status === 'fulfilled').value;
   assert.ok(created.pid > 0, 'The claimed terminal must start');
+  await delay(4000);
+  await assert.rejects(winner('pty:write', claim.paneId, '\r'), /not ready/i);
+  const winnerSocket = claims[0] ? ws : ws2;
+  winnerSocket.send(JSON.stringify({ type: 'send', channel: 'pty:write', args: [claim.paneId, '\r'] }));
+  assert.ok(await winner('platform:getInfo'), 'Rejected keyboard input must not disconnect the window');
+  await delay(2000);
+  const earlyOutput = events.filter(event => event.channel === 'pty:data' && event.args[0] === claim.paneId)
+    .map(event => event.args[1]).join('');
+  assert.ok(!earlyOutput.includes('kitchen-test-started'), 'Early terminal input must not start the kitchen');
   assert.equal(await winner('kitchen:completeTerminal', requestId, claim.claimToken), true, 'The owning window must confirm the terminal');
   const opened = await opening;
   assert.ok(opened.result && !opened.result.isError, 'A confirmed terminal must be reported as opened');
@@ -226,10 +250,46 @@ try {
   const terminalOutput = () => events
     .filter(event => event.channel === 'pty:data' && event.args[0] === claim.paneId)
     .map(event => event.args[1]).join('');
-  await waitFor(() => terminalOutput().includes('kitchen-test-started'), 10000);
+  await waitFor(() => terminalOutput().includes('kitchen-test-started') || terminalOutput().includes('wrong-kitchen-executed'), 10000);
+  assert.ok(!terminalOutput().includes('wrong-kitchen-executed'), 'A worktree launcher must never run');
+  assert.ok(terminalOutput().includes(`launch-args=release|-WorktreePath|${repoDir}`), 'The launcher must receive the selected mode and worktree separately');
+  assert.ok(terminalOutput().includes(`worktree=${repoDir}`), 'The trusted launcher must receive the explicit worktree');
   assert.ok(terminalOutput().includes(join(discoveryDir, files[0])), 'The shell must receive its own MCP connection file');
   await winner('pty:kill', claim.paneId);
   console.log('PASS: exactly one window opens the terminal and requests the fixed kitchen launcher');
+
+  const failedCount = events.filter(event => event.channel === 'kitchen:openTerminal').length;
+  const failed = callTool('kitchen_start', { worktreePath: repoDir });
+  await waitFor(() => events.filter(event => event.channel === 'kitchen:openTerminal').length > failedCount);
+  const failedId = events.filter(event => event.channel === 'kitchen:openTerminal').at(-1).args[0];
+  const failedClaim = await invoke('kitchen:claimTerminal', failedId);
+  await invoke('pty:create', { id: failedClaim.paneId, shellPath: '', cwd: failedClaim.cwd, requireCwd: true });
+  assert.equal(await invoke('kitchen:completeTerminal', failedId, failedClaim.claimToken, 'Renderer not ready'), true);
+  assert.equal((await failed).result?.isError, true, 'A renderer failure must not report a kitchen start');
+  await waitFor(() => events.some(event => event.channel === 'pty:exit' && event.args[0] === failedClaim.paneId), 10000);
+  await invoke('pty:write', failedClaim.paneId, '\r');
+  assert.ok(!events.some(event => event.channel === 'pty:data' && event.args[0] === failedClaim.paneId &&
+    event.args[1].includes('kitchen-test-started')), 'A failed request must not start later');
+  console.log('PASS: a failed renderer request closes the waiting kitchen terminal');
+
+  const expiredCount = events.filter(event => event.channel === 'kitchen:openTerminal').length;
+  const expired = callTool('kitchen_start', { worktreePath: repoDir });
+  await waitFor(() => events.filter(event => event.channel === 'kitchen:openTerminal').length > expiredCount);
+  const expiredId = events.filter(event => event.channel === 'kitchen:openTerminal').at(-1).args[0];
+  const expiredClaim = await invoke('kitchen:claimTerminal', expiredId);
+  await invoke('pty:create', { id: expiredClaim.paneId, shellPath: '', cwd: expiredClaim.cwd, requireCwd: true });
+  assert.equal((await expired).result?.isError, true, 'An unconfirmed kitchen request must time out');
+  await waitFor(() => events.some(event => event.channel === 'pty:exit' && event.args[0] === expiredClaim.paneId), 10000);
+  assert.ok(!events.some(event => event.channel === 'pty:data' && event.args[0] === expiredClaim.paneId &&
+    event.args[1].includes('kitchen-test-started')), 'An unconfirmed kitchen must not start');
+  const late = await invoke('pty:create', { id: expiredClaim.paneId, shellPath: '', cwd: expiredClaim.cwd, requireCwd: true });
+  assert.ok(late.pid > 0, 'A late ordinary terminal may still open');
+  await invoke('pty:write', expiredClaim.paneId, '\r');
+  await delay(500);
+  assert.ok(!events.some(event => event.channel === 'pty:data' && event.args[0] === expiredClaim.paneId &&
+    event.args[1].includes('kitchen-test-started')), 'A late terminal must not inherit the expired kitchen command');
+  await invoke('pty:kill', expiredClaim.paneId);
+  console.log('PASS: an expired request cannot start a kitchen from a late terminal');
 
   const lastRequestCount = events2.filter(event => event.channel === 'kitchen:openTerminal').length;
   const unconfirmed = callTool('open_terminal', { cwd: dataDir });

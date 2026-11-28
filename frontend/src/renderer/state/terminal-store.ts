@@ -35,6 +35,20 @@ function validateSessionId(id: string): boolean {
 type SessionProvider = 'copilot' | 'claude-code';
 
 const pendingCopilotLoads = new Set<Map<string, CopilotSessionSummary | null>>();
+let copilotSearchGeneration = 0;
+let copilotSearchRefresh: ReturnType<typeof setTimeout> | undefined;
+let copilotSearchInFlight = false;
+let copilotSearchNeedsRefresh = false;
+
+function refreshCopilotSearch(): void {
+  copilotSearchNeedsRefresh = true;
+  if (copilotSearchInFlight || copilotSearchRefresh) return;
+  copilotSearchRefresh = setTimeout(() => {
+    copilotSearchRefresh = undefined;
+    const store = useTerminalStore.getState();
+    if (store.copilotSearchQuery.trim()) void store.searchCopilotSessions(store.copilotSearchQuery);
+  }, 500);
+}
 
 function recordCopilotSessionEvent(id: string, session: CopilotSessionSummary | null): void {
   for (const events of pendingCopilotLoads) events.set(id, session);
@@ -56,10 +70,12 @@ async function withCopilotSessionEvents<T>(
 function mergeCopilotSessionEvents(
   sessions: CopilotSessionSummary[],
   events: Map<string, CopilotSessionSummary | null>,
+  includeNew = true,
 ): CopilotSessionSummary[] {
   if (events.size === 0) return sessions;
+  const resultIds = includeNew ? null : new Set(sessions.map(session => session.id));
   const merged = sessions.filter(session => !events.has(session.id));
-  for (const session of events.values()) if (session) merged.push(session);
+  for (const session of events.values()) if (session && (!resultIds || resultIds.has(session.id))) merged.push(session);
   return merged;
 }
 
@@ -4295,9 +4311,11 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
 
   loadCopilotSessions: async () => {
     const limit = get().copilotSessionsLimit;
+    const generation = copilotSearchGeneration;
     await withCopilotSessionEvents(
       () => window.terminalAPI.listCopilotSessions(limit),
       (result, events) => {
+        if (generation !== copilotSearchGeneration || get().copilotSearchQuery.trim()) return;
         // Handle both new { sessions, totalEligible } shape and legacy array
         const sessions = Array.isArray(result) ? result : (result?.sessions ?? []);
         const totalEligible = Array.isArray(result) ? sessions.length : (result?.totalEligible ?? sessions.length);
@@ -4310,6 +4328,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
 
   loadMoreSessions: async (extra: number) => {
     const { copilotSessionsLimit, claudeCodeSessionsLimit } = get();
+    const generation = copilotSearchGeneration;
     const newCopilotLimit = copilotSessionsLimit + extra;
     const newClaudeLimit = claudeCodeSessionsLimit + extra;
     set({ copilotSessionsLimit: newCopilotLimit, claudeCodeSessionsLimit: newClaudeLimit });
@@ -4323,13 +4342,18 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
         const cTotal = Array.isArray(copilotResult) ? cSessions.length : (copilotResult?.totalEligible ?? cSessions.length);
         const ccSessions = Array.isArray(claudeResult) ? claudeResult : (claudeResult?.sessions ?? []);
         const ccTotal = Array.isArray(claudeResult) ? ccSessions.length : (claudeResult?.totalEligible ?? ccSessions.length);
-        set({ copilotSessions: mergeCopilotSessionEvents(cSessions, events), copilotSessionsTotal: cTotal, claudeCodeSessions: ccSessions, claudeCodeSessionsTotal: ccTotal });
+        set({
+          ...(generation === copilotSearchGeneration && !get().copilotSearchQuery.trim()
+            ? { copilotSessions: mergeCopilotSessionEvents(cSessions, events), copilotSessionsTotal: cTotal } : {}),
+          claudeCodeSessions: ccSessions, claudeCodeSessionsTotal: ccTotal,
+        });
       },
     );
   },
 
   loadAllSessions: async () => {
     const MAX = 999999;
+    const generation = copilotSearchGeneration;
     set({ copilotSessionsLimit: MAX, claudeCodeSessionsLimit: MAX });
     await withCopilotSessionEvents(
       () => Promise.all([
@@ -4341,12 +4365,21 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
         const cTotal = Array.isArray(copilotResult) ? cSessions.length : (copilotResult?.totalEligible ?? cSessions.length);
         const ccSessions = Array.isArray(claudeResult) ? claudeResult : (claudeResult?.sessions ?? []);
         const ccTotal = Array.isArray(claudeResult) ? ccSessions.length : (claudeResult?.totalEligible ?? ccSessions.length);
-        set({ copilotSessions: mergeCopilotSessionEvents(cSessions, events), copilotSessionsTotal: cTotal, claudeCodeSessions: ccSessions, claudeCodeSessionsTotal: ccTotal });
+        set({
+          ...(generation === copilotSearchGeneration && !get().copilotSearchQuery.trim()
+            ? { copilotSessions: mergeCopilotSessionEvents(cSessions, events), copilotSessionsTotal: cTotal } : {}),
+          claudeCodeSessions: ccSessions, claudeCodeSessionsTotal: ccTotal,
+        });
       },
     );
   },
 
   searchCopilotSessions: async (query: string) => {
+    if (copilotSearchRefresh) clearTimeout(copilotSearchRefresh);
+    copilotSearchRefresh = undefined;
+    const generation = ++copilotSearchGeneration;
+    copilotSearchNeedsRefresh = false;
+    copilotSearchInFlight = !!query.trim();
     set({ copilotSearchQuery: query });
     if (!query.trim()) {
       set({ copilotSearching: false });
@@ -4354,6 +4387,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
       await withCopilotSessionEvents(
         () => window.terminalAPI.listCopilotSessions(limit),
         (result, events) => {
+          if (generation !== copilotSearchGeneration) return;
           const sessions = Array.isArray(result) ? result : (result?.sessions ?? []);
           const totalEligible = Array.isArray(result) ? sessions.length : (result?.totalEligible ?? sessions.length);
           set({ copilotSessions: mergeCopilotSessionEvents(sessions, events), copilotSessionsTotal: totalEligible });
@@ -4365,10 +4399,21 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     try {
       await withCopilotSessionEvents(
         () => window.terminalAPI.searchCopilotSessions(query),
-        (sessions, events) => set({ copilotSessions: mergeCopilotSessionEvents(sessions ?? [], events), copilotSearching: false }),
+        (sessions, events) => {
+          if (generation !== copilotSearchGeneration) return;
+          set({ copilotSessions: mergeCopilotSessionEvents(sessions ?? [], events, false), copilotSearching: false });
+        },
       );
-    } catch {
-      set({ copilotSearching: false });
+    } catch (error) {
+      if (generation === copilotSearchGeneration) {
+        console.error('Copilot session search failed', error);
+        set({ copilotSearching: false });
+      }
+    } finally {
+      if (generation === copilotSearchGeneration) {
+        copilotSearchInFlight = false;
+        if (copilotSearchNeedsRefresh) refreshCopilotSearch();
+      }
     }
   },
 
@@ -4689,14 +4734,18 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
 
   addCopilotSession: (session: CopilotSessionSummary) => {
     recordCopilotSessionEvent(session.id, session);
+    if (get().copilotSearchQuery.trim()) refreshCopilotSearch();
     set((s) => ({
-      copilotSessions: [...s.copilotSessions.filter((x) => x.id !== session.id), session],
+      copilotSessions: s.copilotSearchQuery.trim() && !s.copilotSessions.some(x => x.id === session.id)
+        ? s.copilotSessions
+        : [...s.copilotSessions.filter((x) => x.id !== session.id), session],
     }));
     get().updateTerminalTitleFromSession(session, 'copilot');
   },
 
   updateCopilotSession: (session: CopilotSessionSummary) => {
     recordCopilotSessionEvent(session.id, session);
+    if (get().copilotSearchQuery.trim()) refreshCopilotSearch();
     const oldSession = get().copilotSessions.find((x) => x.id === session.id);
     set((s) => {
       const next: Partial<TerminalStore> = {
@@ -4707,7 +4756,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
         // text - TASK-59. Filter+append matches addCopilotSession's shape.
         copilotSessions: oldSession
           ? s.copilotSessions.map((x) => (x.id === session.id ? session : x))
-          : [...s.copilotSessions, session],
+          : s.copilotSearchQuery.trim() ? s.copilotSessions : [...s.copilotSessions, session],
       };
       // When a session leaves a waiting state, drop any ack so the next
       // waiting episode produces a fresh shimmer (TASK-140 follow-up).
@@ -4745,6 +4794,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
 
   removeCopilotSession: (sessionId: string) => {
     recordCopilotSessionEvent(sessionId, null);
+    if (get().copilotSearchQuery.trim()) refreshCopilotSearch();
     set((s) => ({
       copilotSessions: s.copilotSessions.filter((x) => x.id !== sessionId),
       selectedCopilotSessionId: s.selectedCopilotSessionId === sessionId ? null : s.selectedCopilotSessionId,

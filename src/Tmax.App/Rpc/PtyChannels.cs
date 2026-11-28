@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using Tmax.App.Kitchen;
 using Tmax.Core.Pty;
 
 namespace Tmax.App.Rpc;
@@ -15,7 +16,7 @@ public static class PtyChannels
     public const string Exit = "pty:exit";
     public const string ExternalTitle = "pty:externalTitle";
 
-    public static void Register(RpcServer rpc, PtyManager pty)
+    public static void Register(RpcServer rpc, PtyManager pty, KitchenTerminalRequests kitchen)
     {
         var batcher = new OutputBatcher((id, data) => rpc.Broadcast(Data, id, data));
         pty.DataReceived += batcher.Add;
@@ -27,10 +28,17 @@ public static class PtyChannels
 
         rpc.Handle(Create, async (args, ct) =>
         {
-            var info = await pty.CreateAsync(args.Get<PtyCreateOptions>(0), ct);
+            var options = args.Get<PtyCreateOptions>(0);
+            var info = await kitchen.CreateKitchenPtyAsync(options, ct) ?? await pty.CreateAsync(options, ct);
             return new { id = info.Id, pid = info.Pid };
         });
-        rpc.Handle(Write, (args, ct) => pty.WriteAsync(args.Get<string>(0), args.Get<string>(1), ct));
+        rpc.Handle(Write, (args, ct) =>
+        {
+            var id = args.Get<string>(0);
+            if (kitchen.IsKitchenStartPending(id))
+                return Task.FromException(new InvalidOperationException("The kitchen terminal is not ready for input."));
+            return pty.WriteAsync(id, args.Get<string>(1), ct);
+        });
         rpc.Handle(Resize, (args, _) =>
         {
             pty.Resize(args.Get<string>(0), args.Get<int>(1), args.Get<int>(2));
