@@ -57,4 +57,15 @@ describe('detectCwdFromChunk - OSC sequences', () => {
   test('OSC 7 WSL path keeps forward slashes', () => {
     expect(detectCwdFromChunk(`\x1b]7;file://wsl/home/me/proj${BEL}`, true)).toBe('/home/me/proj');
   });
+
+  test('OSC 7 reports the filesystem root', () => {
+    expect(detectCwdFromChunk(`\x1b]7;file:///${BEL}`, false)).toBe('/');
+  });
+
+  test('the last OSC 7 or OSC 9 report wins without decoding raw OSC 9 paths', () => {
+    const raw = `\x1b]9;9;/a%20b${BEL}`;
+    const uri = `\x1b]7;file:///a%20b${BEL}`;
+    expect(detectCwdFromChunk(uri + raw, false)).toBe('/a%20b');
+    expect(detectCwdFromChunk(raw + uri, false)).toBe('/a b');
+  });
 });

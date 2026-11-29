@@ -47,7 +47,7 @@ export interface TerminalAPI {
     requireCwd?: boolean;
   }): Promise<{ id: string; pid: number }>;
   onKitchenOpenTerminal(cb: (requestId: string) => void): () => void;
-  claimKitchenTerminal(requestId: string): Promise<{ cwd: string; paneId: string; claimToken: string } | null>;
+  claimKitchenTerminal(requestId: string): Promise<{ cwd: string; paneId: string; claimToken: string; kitchenStart: boolean } | null>;
   completeKitchenTerminal(requestId: string, claimToken: string, error?: string): Promise<boolean>;
   writePty(id: string, data: string): void;
   resizePty(id: string, cols: number, rows: number): Promise<void>;

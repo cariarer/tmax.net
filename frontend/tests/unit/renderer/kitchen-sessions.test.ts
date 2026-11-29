@@ -305,3 +305,32 @@ test('a failed kitchen terminal creation is reported instead of confirmed as ope
   expect(useTerminalStore.getState().terminals.has('kitchen-pane')).toBe(false);
   unsubscribe();
 });
+
+test('a kitchen start does not require a default shell profile', async () => {
+  let onRequest: (id: string) => unknown = () => {};
+  const complete = vi.fn(async () => true);
+  Object.assign(window.terminalAPI, {
+    onKitchenOpenTerminal: (callback: (id: string) => void) => { onRequest = callback; return () => {}; },
+    claimKitchenTerminal: async () => ({
+      cwd: '/requested', paneId: 'kitchen-no-default', claimToken: 'claim', kitchenStart: true,
+    }),
+    completeKitchenTerminal: complete,
+    createPty: async (options: { id: string }) => ({ id: options.id, pid: 456 }),
+  });
+  useTerminalStore.setState({
+    config: { defaultShellId: 'missing', shells: [] } as AppConfig,
+    layout: { tilingRoot: { kind: 'leaf', terminalId: 'pane-1' }, floatingPanels: [] },
+  });
+  const { subscribeToKitchenTerminalRequests } = await import('../../../src/renderer/utils/kitchen-terminal-listener');
+  const unsubscribe = subscribeToKitchenTerminalRequests();
+
+  const processing = onRequest('request-no-default');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const { notifyTerminalReady } = await import('../../../src/renderer/terminal-registry');
+  notifyTerminalReady('kitchen-no-default');
+  await processing;
+
+  expect(complete).toHaveBeenCalledWith('request-no-default', 'claim', undefined);
+  expect(useTerminalStore.getState().terminals.has('kitchen-no-default')).toBe(true);
+  unsubscribe();
+});

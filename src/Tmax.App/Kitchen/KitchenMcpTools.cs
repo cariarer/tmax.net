@@ -54,10 +54,11 @@ public sealed class KitchenMcpTools
             }
 
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (!string.Equals(
-                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(gitRoot)),
-                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(worktreePath)),
-                    comparison))
+            static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            // git reports the physical root, so a symlinked worktree path is compared after resolving links.
+            if (!string.Equals(Normalize(gitRoot), Normalize(worktreePath), comparison) &&
+                !(Directory.Exists(gitRoot) && string.Equals(
+                    Normalize(PathGuard.ResolveDirectory(gitRoot)), Normalize(PathGuard.ResolveDirectory(worktreePath)), comparison)))
                 throw new McpException("worktreePath must be the root of an existing Git worktree.");
 
             return new { terminalId = await requests.OpenAsync(worktreePath, mode, cancellationToken) };

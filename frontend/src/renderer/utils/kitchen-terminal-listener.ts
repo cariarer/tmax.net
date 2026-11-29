@@ -10,7 +10,9 @@ export function subscribeToKitchenTerminalRequests(): () => void {
       const readiness = new AbortController();
       const ready = waitForTerminalReady(claim.paneId, readiness.signal);
       try {
-        await useTerminalStore.getState().createTerminal(undefined, claim.cwd, { id: claim.paneId, requireCwd: true });
+        await useTerminalStore.getState().createTerminal(undefined, claim.cwd, {
+          id: claim.paneId, requireCwd: true, kitchenStart: claim.kitchenStart,
+        });
         if (!useTerminalStore.getState().terminals.has(claim.paneId)) throw new Error('No shell profile is available.');
         if (!await ready) throw new Error('The terminal did not become ready in this window.');
       } catch (reason) {

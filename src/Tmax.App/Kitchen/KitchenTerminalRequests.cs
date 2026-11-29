@@ -168,30 +168,57 @@ public sealed class KitchenTerminalRequests
                 var match = matches[^1];
                 var host = match.Groups["host"].Value;
                 var reported = match.Groups["path"].Value;
-                if (match.Groups["uri"].Success)
+                var isUri = match.Groups["uri"].Success;
+                var requestedHost = UncHost(request.Cwd);
+                if (isUri)
                 {
-                    if (host.Length > 0 && !host.Equals("localhost", StringComparison.OrdinalIgnoreCase) &&
-                        !host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("The terminal reported a working directory on another host.");
                     reported = match.Groups["uri"].Value;
+                    var local = host.Length == 0 || host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+                        host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase);
                     if (OperatingSystem.IsWindows())
                     {
-                        if (reported.Length > 2 && reported[0] == '/' && reported[2] == ':') reported = reported[1..];
+                        if (requestedHost is not null && host.Equals(requestedHost, StringComparison.OrdinalIgnoreCase))
+                            reported = "//" + host + reported;
+                        else if (!local)
+                            throw new InvalidOperationException("The terminal reported a working directory on another host.");
+                        else if (reported.Length > 2 && reported[0] == '/' && reported[2] == ':') reported = reported[1..];
                         else if (reported.StartsWith("///")) reported = reported[1..];
                         reported = reported.Replace('/', '\\');
                     }
+                    else if (!local)
+                        throw new InvalidOperationException("The terminal reported a working directory on another host.");
                 }
 
+                var decoded = isUri ? Uri.UnescapeDataString(reported) : reported;
+                // Reject foreign UNC hosts textually, before any file system access could reach the network.
+                if (OperatingSystem.IsWindows() && new[] { reported, decoded }.Any(p =>
+                        UncHost(p) is { } h && !h.Equals(requestedHost, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("The terminal reported a working directory on another host.");
+
                 var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (isUri && decoded != reported && Directory.Exists(reported) && Directory.Exists(decoded) &&
+                    !SameDirectory(reported, decoded, comparison))
+                    throw new InvalidOperationException("The terminal reported an ambiguous working directory URI.");
                 if (SameDirectory(reported, request.Cwd, comparison) ||
-                    (match.Groups["uri"].Success && !Directory.Exists(reported) &&
-                     SameDirectory(Uri.UnescapeDataString(reported), request.Cwd, comparison)))
+                    (isUri && !Directory.Exists(reported) && SameDirectory(decoded, request.Cwd, comparison)))
                     return;
                 throw new InvalidOperationException("The terminal opened, but its reported working directory differs from the requested directory.");
             }
             await Task.Delay(50, ct);
         }
         throw new InvalidOperationException("The terminal opened, but its working directory could not be verified. Inspect it before retrying.");
+    }
+
+    private static string? UncHost(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        path = path.Replace('/', '\\');
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) || path.StartsWith(@"\\.\UNC\", StringComparison.OrdinalIgnoreCase))
+            path = @"\\" + path[8..];
+        else if (path.Length < 3 || !path.StartsWith(@"\\") || path.StartsWith(@"\\?\") || path.StartsWith(@"\\.\"))
+            return null;
+        var end = path.IndexOf('\\', 2);
+        return end < 0 ? path[2..] : path[2..end];
     }
 
     private static bool SameDirectory(string reported, string requested, StringComparison comparison)
@@ -216,7 +243,7 @@ public sealed class KitchenTerminalRequests
             if (request.Expired || request.ClaimToken is not null) return null;
             request.ClaimToken = Guid.NewGuid().ToString("N");
             request.Claimed.TrySetResult();
-            return new { request.Cwd, request.PaneId, claimToken = request.ClaimToken };
+            return new { request.Cwd, request.PaneId, claimToken = request.ClaimToken, kitchenStart = request.Profile is not null };
         }
     }
 
@@ -251,15 +278,25 @@ public sealed class KitchenTerminalRequests
             throw new InvalidOperationException("The kitchen launcher is not installed at the configured root.");
 
         var exe = OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh";
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var worktreePrefix = Path.EndsInDirectorySeparator(cwd) ? cwd : cwd + Path.DirectorySeparatorChar;
-        var pwsh = (Environment.GetEnvironmentVariable("PATH") ?? "")
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .Select(dir => dir.Trim('"'))
-            .Where(Path.IsPathFullyQualified)
-            .Select(dir => Path.Combine(Path.GetFullPath(dir), exe))
-            .FirstOrDefault(path => !path.StartsWith(worktreePrefix, comparison) && File.Exists(path))
-            ?? throw new InvalidOperationException("PowerShell 7 (pwsh) was not found on an absolute PATH entry.");
+        var worktree = PathGuard.ResolveDirectory(cwd);
+        string? pwsh = null;
+        foreach (var entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var dir = entry.Trim('"');
+            if (!Path.IsPathFullyQualified(dir) || !File.Exists(Path.Combine(dir, exe))) continue;
+            // Resolve directory and executable links so an alias cannot point back into the worktree.
+            var resolvedDir = PathGuard.ResolveDirectory(dir);
+            var target = Path.Combine(resolvedDir, exe);
+            target = new FileInfo(target).ResolveLinkTarget(true)?.FullName ?? target;
+            if (PathGuard.MayBeWithin(cwd, dir) || PathGuard.MayBeWithin(worktree, resolvedDir) ||
+                PathGuard.MayBeWithin(worktree, PathGuard.ResolveDirectory(Path.GetDirectoryName(target)!)) ||
+                !File.Exists(target))
+                continue;
+            pwsh = Path.Combine(Path.GetFullPath(dir), exe);
+            break;
+        }
+        if (pwsh is null)
+            throw new InvalidOperationException("PowerShell 7 (pwsh) was not found on an absolute PATH entry.");
         static string Literal(string value) => "'" + value.Replace("'", "''") + "'";
         var modeArg = mode switch
         {

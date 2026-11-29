@@ -14,6 +14,7 @@ import type {
   TabGroup,
   Workspace,
   WorkspaceId,
+  ShellProfile,
   ClosedTerminalEntry,
   ClosedPaneSnapshot,
 } from './types';
@@ -1044,7 +1045,7 @@ interface TerminalStore {
 
   // Actions
   loadConfig: () => Promise<void>;
-  createTerminal: (shellProfileId?: string, cwdOverride?: string, options?: { id: string; requireCwd: boolean }) => Promise<void>;
+  createTerminal: (shellProfileId?: string, cwdOverride?: string, options?: { id: string; requireCwd: boolean; kitchenStart?: boolean }) => Promise<void>;
   closeTerminal: (id: TerminalId, opts?: { skipConfirm?: boolean }) => Promise<void>;
   // Close many tabs at once with a single aggregate confirm (instead of
   // one dialog per tab). Used by Close All / Close Others / close group.
@@ -1488,12 +1489,11 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     set(updates);
   },
 
-  createTerminal: async (shellProfileId?: string, cwdOverride?: string, options?: { id: string; requireCwd: boolean }) => {
+  createTerminal: async (shellProfileId?: string, cwdOverride?: string, options?: { id: string; requireCwd: boolean; kitchenStart?: boolean }) => {
     const { config } = get();
-    if (!config) return;
-
-    const profileId = shellProfileId ?? config.defaultShellId;
-    const profile = config.shells.find((s) => s.id === profileId);
+    const profileId = shellProfileId ?? config?.defaultShellId;
+    const profile: ShellProfile | undefined = config?.shells.find((s) => s.id === profileId)
+      ?? (options?.kitchenStart ? { id: 'kitchen', name: 'Kitchen', path: '', args: [] } : undefined);
     if (!profile) return;
 
     const id = options?.id ?? uuidv4();
@@ -1542,7 +1542,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     const instance: TerminalInstance = {
       id,
       title: profile.name,
-      shellProfileId: profileId,
+      shellProfileId: profile.id,
       cwd,
       customTitle: false,
       mode: 'tiled',

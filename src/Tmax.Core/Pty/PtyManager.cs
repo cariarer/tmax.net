@@ -26,16 +26,17 @@ public sealed partial class PtyManager : IAsyncDisposable
     };
 
     // Reports the cwd via OSC 7 after every prompt (used by explorer, diff, "new pane here").
+    // OSC 9;9 repeats the raw path, so a literal "%20" in a directory name stays unambiguous.
     private const string PowerShellIntegration =
         "$Global:__tmax_origPrompt = $function:prompt\n" +
         "function Global:prompt {\n" +
         "  $p = & $Global:__tmax_origPrompt\n" +
-        "  $d = $executionContext.SessionState.Path.CurrentLocation.Path\n" +
+        "  $d = $executionContext.SessionState.Path.CurrentLocation.ProviderPath\n" +
         "  if ($executionContext.SessionState.Path.CurrentLocation.Provider.Name -eq 'FileSystem') {\n" +
         "    $u = [Uri]::new($d).AbsoluteUri\n" +
         "    $esc = [char]27\n" +
         "    $bel = [char]7\n" +
-        "    [Console]::Write(\"${esc}]7;${u}${bel}${esc}]133;A${bel}\")\n" +
+        "    [Console]::Write(\"${esc}]7;${u}${bel}${esc}]9;9;${d}${bel}${esc}]133;A${bel}\")\n" +
         "  }\n" +
         "  return $p\n" +
         "}\n";
@@ -45,7 +46,7 @@ public sealed partial class PtyManager : IAsyncDisposable
     private const string ZshIntegration =
         "__tmax_precmd() { if [[ -z \"$_TMAX_CHPWD_FIRED\" ]]; then _TMAX_CHPWD_FIRED=1; " +
         "(( ${+functions[chpwd]} )) && chpwd; [[ -n \"${chpwd_functions+x}\" ]] && for _f in \"${chpwd_functions[@]}\"; do " +
-        "(( ${+functions[$_f]} )) && \"$_f\"; done; fi; printf '\\e]7;file://%s\\a\\e]133;A\\a' \"$PWD\"; }; precmd_functions+=(__tmax_precmd)";
+        "(( ${+functions[$_f]} )) && \"$_f\"; done; fi; printf '\\e]7;file://%s\\a\\e]9;9;%s\\a\\e]133;A\\a' \"$PWD\" \"$PWD\"; }; precmd_functions+=(__tmax_precmd)";
 
     private static readonly Lazy<string?> PowerShellScript = new(() =>
     {
@@ -181,7 +182,7 @@ public sealed partial class PtyManager : IAsyncDisposable
         }
 
         if (!isWsl && shellName.StartsWith("bash"))
-            env["PROMPT_COMMAND"] = "printf \"\\e]7;file://%s\\a\\e]133;A\\a\" \"$(pwd)\"";
+            env["PROMPT_COMMAND"] = "printf \"\\e]7;file://%s\\a\\e]9;9;%s\\a\\e]133;A\\a\" \"$(pwd)\" \"$(pwd)\"";
 
         var isPowerShell = shellName.StartsWith("pwsh") || shellName.StartsWith("powershell");
         var hasCustomCommand = args.Any(a => CustomCommandArg().IsMatch(a));

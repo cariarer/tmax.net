@@ -7,7 +7,7 @@
 // chunk, not the first; otherwise the pane's tracked cwd latches onto a stale
 // folder and the File Explorer sidebar follows it there.
 //
-// Three detection methods, in priority order:
+// Three detection methods:
 //   1. OSC 7 (standard):            \x1b]7;file:///C:/path\x07
 //   2. OSC 9;9 (ConPTY / WT):       \x1b]9;9;C:\path\x07
 //   3. Prompt-text fallback:        "PS C:\path>" or "C:\path>"
@@ -29,10 +29,12 @@ function lastCapture(str: string, re: RegExp): string | null {
  * @param isWsl whether this pane runs a WSL shell (keep Linux-style paths)
  */
 export function detectCwdFromChunk(data: string, isWsl: boolean): string | null {
-  // 1. OSC 7 (file URI). Take the last emission in the chunk.
-  const osc7 = lastCapture(data, /\x1b\]7;file:\/\/[^/]*\/([^\x07\x1b]+)(?:\x07|\x1b\\)/g);
-  if (osc7) {
-    const decoded = decodeURIComponent(osc7);
+  // Use the last complete report, regardless of which OSC format it uses.
+  let osc: RegExpMatchArray | undefined;
+  for (const match of data.matchAll(/\x1b\](?:7;file:\/\/[^/]*\/([^\x07\x1b]*)|9;9;([^\x07\x1b]+))(?:\x07|\x1b\\)/g)) osc = match;
+  if (osc) {
+    if (osc[2] !== undefined) return osc[2];
+    const decoded = decodeURIComponent(osc[1]);
     if (isWsl) {
       // WSL: keep Linux-style forward slashes; prefix with / for absolute path
       return '/' + decoded;
@@ -45,11 +47,7 @@ export function detectCwdFromChunk(data: string, isWsl: boolean): string | null 
     return decoded.startsWith('/') ? decoded : '/' + decoded;
   }
 
-  // 2. OSC 9;9 (Windows Terminal / ConPTY). Take the last emission.
-  const osc9 = lastCapture(data, /\x1b\]9;9;([^\x07\x1b]+)(?:\x07|\x1b\\)/g);
-  if (osc9) return osc9;
-
-  // 3. Fallback: parse prompt text for standard PS/cmd prompts. Strip escapes
+  // Fallback: parse prompt text for standard PS/cmd prompts. Strip escapes
   // first, then take the last prompt line in the chunk.
   const clean = data
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')   // OSC sequences

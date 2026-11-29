@@ -23,8 +23,8 @@ internal static class Git
             var resolvedFile = new FileInfo(Path.Combine(resolvedDirectory, executable)).ResolveLinkTarget(true);
             candidate = resolvedFile?.FullName ?? Path.Combine(resolvedDirectory, executable);
             var targetDirectory = PathGuard.ResolveDirectory(Path.GetDirectoryName(candidate)!);
-            if (PathGuard.IsWithin(worktree, resolvedDirectory) || PathGuard.IsWithin(worktree, targetDirectory) ||
-                ((PathGuard.IsWithin(launchDirectory, resolvedDirectory) || PathGuard.IsWithin(launchDirectory, targetDirectory)) &&
+            if (PathGuard.MayBeWithin(worktree, resolvedDirectory) || PathGuard.MayBeWithin(worktree, targetDirectory) ||
+                ((PathGuard.MayBeWithin(launchDirectory, resolvedDirectory) || PathGuard.MayBeWithin(launchDirectory, targetDirectory)) &&
                  !IsSystemGit(launchDirectory, resolvedDirectory, targetDirectory)))
                 continue;
             if (!OperatingSystem.IsWindows() &&
