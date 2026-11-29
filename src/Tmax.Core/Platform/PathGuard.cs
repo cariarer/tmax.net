@@ -24,15 +24,20 @@ public static class PathGuard
     }
 
     /// <summary>Resolves symbolic links in an existing directory path.</summary>
-    public static string ResolveDirectory(string path)
+    public static string ResolveDirectory(string path) => ResolveDirectory(path, 0);
+
+    private static string ResolveDirectory(string path, int depth)
     {
+        if (depth > 40) throw new IOException("Too many levels of symbolic links.");
         var full = Path.GetFullPath(path);
         var root = Path.GetPathRoot(full)!;
         var current = root;
         foreach (var part in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
             current = Path.Combine(current, part);
-            current = new DirectoryInfo(current).ResolveLinkTarget(true)?.FullName ?? current;
+            // A link target may itself lie below a link (macOS: /var -> /private/var), so resolve it again.
+            if (new DirectoryInfo(current).ResolveLinkTarget(true) is { } target)
+                current = ResolveDirectory(target.FullName, depth + 1);
         }
         return current;
     }
