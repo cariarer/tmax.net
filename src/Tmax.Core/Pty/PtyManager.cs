@@ -208,6 +208,14 @@ public sealed partial class PtyManager : IAsyncDisposable
             _titleFiles?.Release(opts.Id);
             throw;
         }
+        // Unix PTYs do not fail when the child's chdir fails; the shell would silently start elsewhere.
+        if (opts.RequireCwd && !Directory.Exists(cwd))
+        {
+            try { connection.Kill(); } catch (InvalidOperationException) { /* already gone */ }
+            connection.Dispose();
+            _titleFiles?.Release(opts.Id);
+            throw new InvalidOperationException("The required working directory disappeared while the terminal started.");
+        }
 
         var info = new PtyInfo(opts.Id, connection.Pid, profile.Path, cwd, cols, rows);
         var session = new PtySession(info, connection,
