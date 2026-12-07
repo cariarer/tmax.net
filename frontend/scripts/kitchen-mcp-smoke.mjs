@@ -275,7 +275,9 @@ try {
     .map(event => event.args[1]).join('');
   await waitFor(() => terminalOutput().includes(`pane=${claim.paneId}`) || terminalOutput().includes('wrong-kitchen-executed'), 10000);
   assert.ok(!terminalOutput().includes('wrong-kitchen-executed'), 'A worktree launcher must never run');
-  assert.ok(terminalOutput().includes(`launch-args=release|-WorktreePath|${repoDir}`), 'The launcher must receive the selected mode and worktree separately');
+  const actualLaunchArgs = terminalOutput().match(/launch-args=[^\r\n]*/)?.[0] ?? '<missing>';
+  assert.ok(terminalOutput().includes(`launch-args=release|-WorktreePath|${repoDir}`),
+    `The launcher must receive the selected mode and worktree separately; received ${actualLaunchArgs}`);
   assert.ok(terminalOutput().includes(`worktree=${repoDir}`), 'The trusted launcher must receive the explicit worktree');
   assert.ok(terminalOutput().includes(join(discoveryDir, files[0])), 'The shell must receive its own MCP connection file');
   await killPty(claim.paneId);
