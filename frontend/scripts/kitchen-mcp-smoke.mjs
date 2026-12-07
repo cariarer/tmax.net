@@ -31,6 +31,7 @@ execFileSync('git', ['init', '--quiet', repoDir], { stdio: 'ignore' });
 execFileSync('git', ['-C', repoDir, '-c', 'user.name=Smoke test', '-c', 'user.email=smoke@example.invalid', 'commit', '--allow-empty', '-m', 'smoke'], { stdio: 'ignore' });
 execFileSync('git', ['-C', repoDir, 'worktree', 'add', '--quiet', '-b', 'kitchen-smoke-worktree', linkedWorktree], { stdio: 'ignore' });
 const worktreeMarker = `smoke-worktree-${randomUUID()}.txt`;
+const mcpMarker = `mcp-config-${randomUUID()}.marker`;
 writeFileSync(join(repoDir, worktreeMarker), 'selected');
 mkdirSync(join(fakeWorktree, '.git'), { recursive: true });
 const launcher = join(dataDir, windows ? 'kitchen.cmd' : 'kitchen');
@@ -47,7 +48,7 @@ const kitchenRoot = join(dataDir, "Kitchen space '&%");
 mkdirSync(join(kitchenRoot, 'bin'), { recursive: true });
 // Exercise output arriving in separate PTY events.
 writeFileSync(join(kitchenRoot, 'bin', 'kitchen.ps1'),
-  `Write-Output "kitchen-test-started"\nStart-Sleep -Milliseconds 500\nWrite-Output "launch-args=$($args.Count)|$($args[0])|$($args[1])"\nWrite-Output "worktree-match=$(Test-Path -LiteralPath (Join-Path $args[2] '${worktreeMarker}'))"\nif ($args.Count -eq 5) { Write-Output "resume-id=$($args[4])" }\nWrite-Output "mcp-config=$env:TMAX_MCP_CONFIG"\nWrite-Output "pane=$env:TMAX_PANE_ID"\n`);
+  `Write-Output "kitchen-test-started"\nStart-Sleep -Milliseconds 500\nWrite-Output "launch-args=$($args.Count)|$($args[0])|$($args[1])"\nWrite-Output "worktree-match=$(Test-Path -LiteralPath (Join-Path $args[2] '${worktreeMarker}'))"\nif ($args.Count -eq 5) { Write-Output "resume-id=$($args[4])" }\n$connectionFile = [string]$env:TMAX_MCP_CONFIG\n$connectionDirectory = Split-Path -Parent $connectionFile\n$connectionName = Split-Path -Leaf $connectionFile\n$expectedConnectionName = Get-Content -Raw -LiteralPath (Join-Path $connectionDirectory '${mcpMarker}')\nWrite-Output "mcp-config-match=$((Test-Path -LiteralPath $connectionFile) -and ($connectionName -ceq $expectedConnectionName))"\nWrite-Output "pane=$env:TMAX_PANE_ID"\n`);
 const shell = windows ? process.env.ComSpec : '/bin/sh';
 writeFileSync(join(dataDir, 'tmax-config.json'), JSON.stringify({
   defaultShellId: 'smoke',
@@ -87,6 +88,7 @@ try {
   assert.ok(existsSync(discoveryDir), 'MCP connection directory must exist');
   const files = readdirSync(discoveryDir).filter(name => name.endsWith('.json'));
   assert.equal(files.length, 1, 'Each running instance must publish one connection file');
+  writeFileSync(join(discoveryDir, mcpMarker), files[0]);
   const config = JSON.parse(readFileSync(join(discoveryDir, files[0]), 'utf8'));
   assert.ok(config.mcpServers?.tmax?.url, 'MCP connection must provide a URL');
   assert.ok(config.mcpServers.tmax.headers?.Authorization, 'MCP connection must provide separate authorization');
@@ -281,7 +283,7 @@ try {
   assert.ok(terminalOutput().includes('launch-args=3|release|-WorktreePath'),
     `The launcher must receive the selected mode and worktree separately; received ${actualLaunchArgs}`);
   assert.ok(terminalOutput().includes('worktree-match=True'), 'The trusted launcher must receive the explicit worktree');
-  assert.ok(terminalOutput().includes(join(discoveryDir, files[0])), 'The shell must receive its own MCP connection file');
+  assert.ok(terminalOutput().includes('mcp-config-match=True'), 'The shell must receive its own MCP connection file');
   await killPty(claim.paneId);
   console.log('PASS: exactly one window opens the terminal and requests the fixed kitchen launcher');
 
