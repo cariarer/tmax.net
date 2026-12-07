@@ -45,7 +45,7 @@ const kitchenRoot = join(dataDir, "Kitchen space '&%");
 mkdirSync(join(kitchenRoot, 'bin'), { recursive: true });
 // Exercise output arriving in separate PTY events.
 writeFileSync(join(kitchenRoot, 'bin', 'kitchen.ps1'),
-  'Write-Output "kitchen-test-started"\nStart-Sleep -Milliseconds 500\nWrite-Output "launch-args=$($args -join \'|\')"\nWrite-Output "worktree=$($args[-1])"\nWrite-Output "mcp-config=$env:TMAX_MCP_CONFIG"\nWrite-Output "pane=$env:TMAX_PANE_ID"\n');
+  'Write-Output "kitchen-test-started"\nStart-Sleep -Milliseconds 500\nWrite-Output "launch-args=$($args.Count)|$($args[0])|$($args[1])"\nWrite-Output "worktree-match=$($args[2] -ceq $env:TMAX_SMOKE_EXPECTED_WORKTREE)"\nif ($args.Count -eq 5) { Write-Output "resume-id=$($args[4])" }\nWrite-Output "mcp-config=$env:TMAX_MCP_CONFIG"\nWrite-Output "pane=$env:TMAX_PANE_ID"\n');
 const shell = windows ? process.env.ComSpec : '/bin/sh';
 writeFileSync(join(dataDir, 'tmax-config.json'), JSON.stringify({
   defaultShellId: 'smoke',
@@ -55,7 +55,7 @@ writeFileSync(join(dataDir, 'tmax-config.json'), JSON.stringify({
 const liveDir = join(dataDir, 'live-sessions');
 mkdirSync(liveDir);
 const hostEnv = { ...process.env, TMAX_DATA_DIR: dataDir, TMAX_KITCHEN_LIVE_DIR: liveDir, TMAX_KITCHEN_ROOT: kitchenRoot,
-  TMAX_SMOKE_GIT_MARKER: gitMarker, ENV: '', BASH_ENV: '' };
+  TMAX_SMOKE_EXPECTED_WORKTREE: repoDir, TMAX_SMOKE_GIT_MARKER: gitMarker, ENV: '', BASH_ENV: '' };
 const pathKey = Object.keys(hostEnv).find(key => key.toLowerCase() === 'path') ?? 'PATH';
 hostEnv[pathKey] = `${launchBin}${delimiter}${dataDir}${delimiter}${hostEnv[pathKey] ?? ''}`;
 const host = spawn(exe, ['--headless'], {
@@ -276,9 +276,9 @@ try {
   await waitFor(() => terminalOutput().includes(`pane=${claim.paneId}`) || terminalOutput().includes('wrong-kitchen-executed'), 10000);
   assert.ok(!terminalOutput().includes('wrong-kitchen-executed'), 'A worktree launcher must never run');
   const actualLaunchArgs = terminalOutput().match(/launch-args=[^\r\n]*/)?.[0] ?? '<missing>';
-  assert.ok(terminalOutput().includes(`launch-args=release|-WorktreePath|${repoDir}`),
+  assert.ok(terminalOutput().includes('launch-args=3|release|-WorktreePath'),
     `The launcher must receive the selected mode and worktree separately; received ${actualLaunchArgs}`);
-  assert.ok(terminalOutput().includes(`worktree=${repoDir}`), 'The trusted launcher must receive the explicit worktree');
+  assert.ok(terminalOutput().includes('worktree-match=True'), 'The trusted launcher must receive the explicit worktree');
   assert.ok(terminalOutput().includes(join(discoveryDir, files[0])), 'The shell must receive its own MCP connection file');
   await killPty(claim.paneId);
   console.log('PASS: exactly one window opens the terminal and requests the fixed kitchen launcher');
@@ -296,7 +296,10 @@ try {
     const output = () => events.filter(event => event.channel === 'pty:data' && event.args[0] === paneId)
       .map(event => event.args[1]).join('');
     await waitFor(() => output().includes(`pane=${paneId}`), 15000);
-    assert.ok(output().includes(`launch-args=${mode}|-WorktreePath|${repoDir}|--resume|${id}`),
+    assert.ok(output().includes(`launch-args=5|${mode}|-WorktreePath`),
+      'Each background pane must start with the exact kitchen mode and worktree argument');
+    assert.ok(output().includes('worktree-match=True'), 'Each background pane must receive the explicit worktree');
+    assert.ok(output().includes(`resume-id=${id}`),
       'Each background pane must start its exact kitchen session and mode without keyboard input');
     resumedPanes.push(paneId);
   }
