@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -45,7 +45,7 @@ const kitchenRoot = join(dataDir, "Kitchen space '&%");
 mkdirSync(join(kitchenRoot, 'bin'), { recursive: true });
 // Exercise output arriving in separate PTY events.
 writeFileSync(join(kitchenRoot, 'bin', 'kitchen.ps1'),
-  'Write-Output "kitchen-test-started"\nStart-Sleep -Milliseconds 500\nWrite-Output "launch-args=$($args.Count)|$($args[0])|$($args[1])"\n$actual = [string]$args[2]\n$expected = [string]$env:TMAX_SMOKE_EXPECTED_WORKTREE\n$differences = @()\nfor ($index = 0; $index -lt [Math]::Max($actual.Length, $expected.Length); $index++) {\n  $actualCode = if ($index -lt $actual.Length) { [int][char]$actual[$index] } else { -1 }\n  $expectedCode = if ($index -lt $expected.Length) { [int][char]$expected[$index] } else { -1 }\n  if ($actualCode -ne $expectedCode) { $differences += "$($index):$actualCode/$expectedCode" }\n}\nWrite-Output "worktree-lengths=$($actual.Length)|$($expected.Length)"\nWrite-Output "worktree-diff=$($differences -join \',\')"\nWrite-Output "worktree-match=$($actual -ceq $expected)"\nif ($args.Count -eq 5) { Write-Output "resume-id=$($args[4])" }\nWrite-Output "mcp-config=$env:TMAX_MCP_CONFIG"\nWrite-Output "pane=$env:TMAX_PANE_ID"\n');
+  'Write-Output "kitchen-test-started"\nStart-Sleep -Milliseconds 500\nWrite-Output "launch-args=$($args.Count)|$($args[0])|$($args[1])"\nWrite-Output "worktree-match=$($args[2] -ceq $env:TMAX_SMOKE_EXPECTED_WORKTREE)"\nif ($args.Count -eq 5) { Write-Output "resume-id=$($args[4])" }\nWrite-Output "mcp-config=$env:TMAX_MCP_CONFIG"\nWrite-Output "pane=$env:TMAX_PANE_ID"\n');
 const shell = windows ? process.env.ComSpec : '/bin/sh';
 writeFileSync(join(dataDir, 'tmax-config.json'), JSON.stringify({
   defaultShellId: 'smoke',
@@ -55,7 +55,7 @@ writeFileSync(join(dataDir, 'tmax-config.json'), JSON.stringify({
 const liveDir = join(dataDir, 'live-sessions');
 mkdirSync(liveDir);
 const hostEnv = { ...process.env, TMAX_DATA_DIR: dataDir, TMAX_KITCHEN_LIVE_DIR: liveDir, TMAX_KITCHEN_ROOT: kitchenRoot,
-  TMAX_SMOKE_EXPECTED_WORKTREE: repoDir, TMAX_SMOKE_GIT_MARKER: gitMarker, ENV: '', BASH_ENV: '' };
+  TMAX_SMOKE_EXPECTED_WORKTREE: realpathSync(repoDir), TMAX_SMOKE_GIT_MARKER: gitMarker, ENV: '', BASH_ENV: '' };
 const pathKey = Object.keys(hostEnv).find(key => key.toLowerCase() === 'path') ?? 'PATH';
 hostEnv[pathKey] = `${launchBin}${delimiter}${dataDir}${delimiter}${hostEnv[pathKey] ?? ''}`;
 const host = spawn(exe, ['--headless'], {
@@ -278,10 +278,7 @@ try {
   const actualLaunchArgs = terminalOutput().match(/launch-args=[^\r\n]*/)?.[0] ?? '<missing>';
   assert.ok(terminalOutput().includes('launch-args=3|release|-WorktreePath'),
     `The launcher must receive the selected mode and worktree separately; received ${actualLaunchArgs}`);
-  const worktreeDiagnostics = terminalOutput().split(/\r?\n/)
-    .filter(line => line.startsWith('worktree-lengths=') || line.startsWith('worktree-diff=')).join('; ') || '<missing>';
-  assert.ok(terminalOutput().includes('worktree-match=True'),
-    `The trusted launcher must receive the explicit worktree; ${worktreeDiagnostics}`);
+  assert.ok(terminalOutput().includes('worktree-match=True'), 'The trusted launcher must receive the explicit worktree');
   assert.ok(terminalOutput().includes(join(discoveryDir, files[0])), 'The shell must receive its own MCP connection file');
   await killPty(claim.paneId);
   console.log('PASS: exactly one window opens the terminal and requests the fixed kitchen launcher');
