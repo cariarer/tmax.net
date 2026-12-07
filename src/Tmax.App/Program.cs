@@ -75,8 +75,26 @@ public static class Program
         }
         finally
         {
-            app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
-            app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            try
+            {
+                app.StopAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+                if (!argv.Contains("--no-restore"))
+                {
+                    var store = app.Services.GetRequiredService<SessionStore>();
+                    var snapshot = store.Load();
+                    if (snapshot is not null)
+                    {
+                        var root = Environment.GetEnvironmentVariable("TMAX_KITCHEN_LIVE_DIR") is { Length: > 0 } dir
+                            ? dir : KitchenLiveRegistry.DefaultRoot;
+                        KitchenResume.Capture(snapshot, KitchenLiveRegistry.Read(root));
+                        store.Save(snapshot);
+                    }
+                }
+            }
+            finally
+            {
+                app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
         }
         return 0;
     }

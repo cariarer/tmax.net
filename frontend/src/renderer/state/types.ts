@@ -1,4 +1,5 @@
 // ── Terminal identifiers ──────────────────────────────────────────────
+import type { KitchenResume } from '../../shared/copilot-types';
 
 export type TerminalId = string;
 
@@ -88,6 +89,8 @@ export interface TerminalInstance {
   startupCommand: string;
   startupCommandSent?: boolean;
   aiSessionId?: string;
+  kitchenResume?: KitchenResume;
+  kitchenLive?: boolean;
   aiAutoTitle?: boolean;
   /**
    * True once the pane title has been derived from a user prompt
@@ -208,12 +211,15 @@ export interface ThemeConfig {
   [key: string]: string;
 }
 
+export type TerminalLinkActivation = 'click' | 'modifier' | 'disabled';
+
 export interface TerminalConfig {
   fontSize: number;
   fontFamily: string;
   scrollback: number;
   cursorStyle?: 'block' | 'underline' | 'bar';
   cursorBlink?: boolean;
+  linkActivation?: TerminalLinkActivation;
   // TASK-52: when true (default), copy operations stitch CLI-rendered
   // hard newlines + 1-2 space continuation indents back into single
   // paragraphs. Disable if it ever clobbers code/structure.

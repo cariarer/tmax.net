@@ -92,11 +92,11 @@ public static class AiSessionChannels
             var fromWsl = wsl.ScanCopilot(cap);
             var files = native.Concat(fromWsl).ToList();
             var current = kitchen.ApplyFileSnapshot(scan, files);
-            var live = current.Where(s => s.Kitchen == true).ToList();
+            var live = current.Where(s => s.Kitchen == true && s.KitchenLive != false).ToList();
             var effective = live.OrderByDescending(s => s.LastActivityTime)
-                .Concat(current.Where(s => s.Kitchen != true).OrderByDescending(s => s.LastActivityTime)
+                .Concat(current.Where(s => s.Kitchen != true || s.KitchenLive == false).OrderByDescending(s => s.LastActivityTime)
                     .Take(Math.Max(cap, 0))).ToList();
-            var extra = live.Count(s => files.All(f => f.Id != s.Id));
+            var extra = current.Count(s => s.Kitchen == true && files.All(f => f.Id != s.Id));
             return new SessionList(effective, copilot.LastTotalEligible + fromWsl.Count + extra, copilot.DbAvailable == true);
         }));
         rpc.Handle("copilot:getSession", (a, _) =>

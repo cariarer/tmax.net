@@ -19,7 +19,7 @@ import type {
   ClosedPaneSnapshot,
 } from './types';
 import { DEFAULT_WORKSPACE_ID, DEFAULT_WORKSPACE_NAME } from './types';
-import type { CopilotSessionSummary } from '../../shared/copilot-types';
+import type { CopilotSessionSummary, KitchenResume } from '../../shared/copilot-types';
 import type { DiffMode } from '../../shared/diff-types';
 import type { RepoWorktrees } from '../../shared/worktree-types';
 import { getAllTerminals, getTerminalEntry, getCurrentInputLine } from '../terminal-registry';
@@ -28,6 +28,7 @@ import { dropComposerDraft, updateComposerDrafts } from '../utils/prompt-compose
 
 // Session IDs must be alphanumeric/dash/dot/underscore only (prevent shell injection)
 const SAFE_SESSION_ID = /^[a-zA-Z0-9._-]+$/;
+const KITCHEN_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function validateSessionId(id: string): boolean {
   return SAFE_SESSION_ID.test(id);
@@ -35,7 +36,9 @@ function validateSessionId(id: string): boolean {
 
 type SessionProvider = 'copilot' | 'claude-code';
 
+const ALL_SESSIONS_LIMIT = 999999;
 const pendingCopilotLoads = new Set<Map<string, CopilotSessionSummary | null>>();
+const pendingClaudeLookups = new Set<Map<string, CopilotSessionSummary | null>>();
 let copilotSearchGeneration = 0;
 let copilotSearchRefresh: ReturnType<typeof setTimeout> | undefined;
 let copilotSearchInFlight = false;
@@ -53,6 +56,10 @@ function refreshCopilotSearch(): void {
 
 function recordCopilotSessionEvent(id: string, session: CopilotSessionSummary | null): void {
   for (const events of pendingCopilotLoads) events.set(id, session);
+}
+
+function recordClaudeLookupEvent(id: string, session: CopilotSessionSummary | null): void {
+  for (const events of pendingClaudeLookups) events.set(id, session);
 }
 
 async function withCopilotSessionEvents<T>(
@@ -1128,7 +1135,7 @@ interface TerminalStore {
   saveNamedLayout: (name: string) => Promise<void>;
   loadNamedLayout: (name: string) => Promise<boolean>;
   getLayoutNames: () => Promise<{ name: string; count: number }[]>;
-  saveSession: () => Promise<void>;
+  saveSession: (immediate?: boolean) => Promise<void>;
   restoreSession: () => Promise<boolean>;
   /**
    * TASK-163: re-load just the cross-window-syncable maps
@@ -3140,7 +3147,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     set({ terminals: new Map(), layout: { tilingRoot: null, floatingPanels: [] }, focusedTerminalId: null });
 
     // Helper to create a pty and terminal instance
-    async function createTerm(info: { title: string; shellProfileId: string; cwd: string }): Promise<{ id: TerminalId; instance: TerminalInstance } | null> {
+    async function createTerm(info: { title: string; shellProfileId: string; cwd: string; startupCommand?: string }): Promise<{ id: TerminalId; instance: TerminalInstance } | null> {
       const profile = config!.shells.find((s) => s.id === info.shellProfileId) ?? config!.shells[0];
       if (!profile) return null;
       const id = uuidv4();
@@ -3372,7 +3379,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     get().saveSession();
   },
 
-  saveSession: async () => {
+  saveSession: async (immediate = false) => {
     // Skip until the store has been hydrated from disk — otherwise an early
     // save would overwrite persisted overrides with empty defaults.
     if (!_sessionHydrated) return;
@@ -3382,6 +3389,11 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     // the UI on IPC round-trips. 300 ms debounce keeps the latest snapshot
     // and lands well before any user-perceptible "should be saved" deadline.
     if (_saveSessionTimer) clearTimeout(_saveSessionTimer);
+    if (immediate) {
+      _saveSessionTimer = null;
+      await runSaveSession();
+      return;
+    }
     _saveSessionTimer = setTimeout(() => {
       _saveSessionTimer = null;
       void runSaveSession();
@@ -3401,7 +3413,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     // startupCommand (e.g. user opened copilot, exited, then started claude manually).
     function getStartupCommand(t: TerminalInstance | undefined): string {
       if (!t) return '';
-      if (t.aiSessionId && findSessionById(copilotSessions, claudeCodeSessions, t.aiSessionId)?.kitchen) return '';
+      if (t.kitchenResume || (t.aiSessionId && findSessionById(copilotSessions, claudeCodeSessions, t.aiSessionId)?.kitchen)) return '';
       if (t.aiSessionId && config) {
         if (!validateSessionId(t.aiSessionId)) return '';
         const provider = getSessionProvider(copilotSessions, claudeCodeSessions, t.aiSessionId);
@@ -3411,6 +3423,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     }
 
     function savedSessionId(t: TerminalInstance | undefined): string | undefined {
+      if (t?.kitchenResume) return t.aiSessionId;
       return t?.aiSessionId && findSessionById(copilotSessions, claudeCodeSessions, t.aiSessionId)?.kitchen
         ? undefined
         : t?.aiSessionId;
@@ -3419,7 +3432,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     function serializeNode(node: LayoutNode): unknown {
       if (node.kind === 'leaf') {
         const t = terminals.get(node.terminalId);
-        return { kind: 'leaf', terminal: { title: t?.title ?? 'Terminal', shellProfileId: t?.shellProfileId ?? '', cwd: t?.cwd ?? 'C:\\Users', startupCommand: getStartupCommand(t), aiSessionId: savedSessionId(t), aiAutoTitle: t?.aiAutoTitle, tabColor: t?.tabColor, customTitle: t?.customTitle, wsl: t?.wsl, wslDistro: t?.wslDistro } };
+        return { kind: 'leaf', terminal: { paneId: t?.id, title: t?.title ?? 'Terminal', shellProfileId: t?.shellProfileId ?? '', cwd: t?.cwd ?? 'C:\\Users', startupCommand: getStartupCommand(t), aiSessionId: savedSessionId(t), kitchenResume: t?.kitchenLive !== false ? t?.kitchenResume : undefined, aiAutoTitle: t?.aiAutoTitle, tabColor: t?.tabColor, customTitle: t?.customTitle, wsl: t?.wsl, wslDistro: t?.wslDistro } };
       }
       return { kind: 'split', direction: node.direction, splitRatio: node.splitRatio, first: serializeNode(node.first), second: serializeNode(node.second) };
     }
@@ -3428,7 +3441,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     function serializeFloating(panels: FloatingPanelState[]) {
       return panels.map((p) => {
         const t = terminals.get(p.terminalId);
-        return { terminal: { title: t?.title ?? 'Terminal', shellProfileId: t?.shellProfileId ?? '', cwd: t?.cwd ?? 'C:\\Users', startupCommand: getStartupCommand(t), aiSessionId: savedSessionId(t), aiAutoTitle: t?.aiAutoTitle, tabColor: t?.tabColor, customTitle: t?.customTitle, wsl: t?.wsl, wslDistro: t?.wslDistro }, x: p.x, y: p.y, width: p.width, height: p.height };
+        return { terminal: { paneId: t?.id, title: t?.title ?? 'Terminal', shellProfileId: t?.shellProfileId ?? '', cwd: t?.cwd ?? 'C:\\Users', startupCommand: getStartupCommand(t), aiSessionId: savedSessionId(t), kitchenResume: t?.kitchenLive !== false ? t?.kitchenResume : undefined, aiAutoTitle: t?.aiAutoTitle, tabColor: t?.tabColor, customTitle: t?.customTitle, wsl: t?.wsl, wslDistro: t?.wslDistro }, x: p.x, y: p.y, width: p.width, height: p.height };
       });
     }
 
@@ -3588,8 +3601,9 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
 
     // New tree format
     if (session.tree || session.floating || Array.isArray((session as any).workspaces)) {
-      async function createTerm(info: { title: string; shellProfileId: string; cwd: string; startupCommand?: string; aiSessionId?: string; aiAutoTitle?: boolean; tabColor?: string; customTitle?: boolean; wsl?: boolean; wslDistro?: string; workspaceId?: string }): Promise<{ id: TerminalId; instance: TerminalInstance } | null> {
-        const profile = config!.shells.find((s) => s.id === info.shellProfileId) ?? config!.shells[0];
+      async function createTerm(info: { title: string; shellProfileId: string; cwd: string; startupCommand?: string; aiSessionId?: string; kitchenResume?: KitchenResume; aiAutoTitle?: boolean; tabColor?: string; customTitle?: boolean; wsl?: boolean; wslDistro?: string; workspaceId?: string }): Promise<{ id: TerminalId; instance: TerminalInstance } | null> {
+        const profile: ShellProfile | undefined = config!.shells.find((s) => s.id === info.shellProfileId) ?? config!.shells[0]
+          ?? (info.kitchenResume ? { id: 'kitchen', name: 'Kitchen', path: '', args: [] } : undefined);
         if (!profile) return null;
         const id = uuidv4();
         // Sanitize cwd: skip executable paths that were incorrectly saved as cwd
@@ -3598,25 +3612,41 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
           cwd = profile.cwd || ((window as any).platformInfo?.platform === 'win32' ? 'C:\\Users' : (window as any).platformInfo?.homeDir || '/');
         }
         try {
-          const { pid } = await window.terminalAPI.createPty({
+          const options = {
             id, shellPath: profile.path, args: profile.args, cwd, env: profile.env, cols: 80, rows: 24,
             wslDistro: info.wsl ? info.wslDistro : undefined,
-          });
+          };
+          let pid: number;
+          let kitchenLive: boolean | undefined;
+          try {
+            ({ pid } = await window.terminalAPI.createPty({ ...options, kitchenResume: info.kitchenResume }));
+          } catch (error) {
+            if (!info.kitchenResume) throw error;
+            const message = error instanceof Error ? error.message : String(error);
+            get().addToast(`Kitchen "${info.title}" could not be resumed: ${message}`);
+            window.terminalAPI.diagLog('renderer:kitchen-resume-failed', { sessionId: info.kitchenResume.sessionId, error: message });
+            if (!profile.path) return null;
+            ({ pid } = await window.terminalAPI.createPty(options));
+            kitchenLive = false;
+          }
           // TASK-167 follow-up: send the startup command (e.g. AI resume)
           // at PTY-creation time so panes in flat-tab mode (only the focused
           // tab's TerminalPanel mounts) still resume their AI sessions in
           // the background. WSL needs prompt detection that lives in the
           // component for now, so skip it here and let mount handle it.
           let startupCommandSent = false;
-          if (info.startupCommand && !info.wsl) {
+          if (info.startupCommand && !info.kitchenResume && !info.wsl) {
             const cmd = info.startupCommand;
             setTimeout(() => {
               try { window.terminalAPI.writePty(id, cmd + '\r'); } catch { /* terminal gone */ }
             }, 1500);
             startupCommandSent = true;
           }
-          return { id, instance: { id, title: info.title || profile.name, customTitle: info.customTitle ?? !!info.title, shellProfileId: profile.id, cwd, mode: 'tiled' as const, pid, lastProcess: '', startupCommand: info.startupCommand || '', startupCommandSent, aiSessionId: info.aiSessionId, aiAutoTitle: info.aiAutoTitle, tabColor: info.tabColor, wsl: info.wsl, wslDistro: info.wslDistro, workspaceId: info.workspaceId } };
-        } catch { return null; }
+          return { id, instance: { id, title: info.title || profile.name, customTitle: info.customTitle ?? !!info.title, shellProfileId: profile.id, cwd: info.kitchenResume && kitchenLive !== false ? info.kitchenResume.worktreePath : cwd, mode: 'tiled' as const, pid, lastProcess: '', startupCommand: info.kitchenResume ? '' : info.startupCommand || '', startupCommandSent, aiSessionId: info.kitchenResume?.sessionId ?? info.aiSessionId, kitchenResume: info.kitchenResume, kitchenLive, aiAutoTitle: info.aiAutoTitle, tabColor: info.tabColor, wsl: info.wsl, wslDistro: info.wslDistro, workspaceId: info.workspaceId } };
+        } catch (error) {
+          get().addToast(`Terminal "${info.title}" could not be restored: ${error instanceof Error ? error.message : String(error)}`);
+          return null;
+        }
       }
 
       const newTerminals = new Map<TerminalId, TerminalInstance>();
@@ -3761,7 +3791,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
       const id = uuidv4();
       try {
         const { pid } = await window.terminalAPI.createPty({ id, shellPath: profile.path, args: profile.args, cwd: saved.cwd || 'C:\\Users', env: profile.env, cols: 80, rows: 24 });
-        const instance: TerminalInstance = { id, title: saved.title || profile.name, shellProfileId: profile.id, cwd: saved.cwd, mode: 'tiled', pid };
+        const instance: TerminalInstance = { id, title: saved.title || profile.name, customTitle: !!saved.title, shellProfileId: profile.id, cwd: saved.cwd, mode: 'tiled', pid, lastProcess: '', startupCommand: '' };
         const { terminals, layout } = get();
         const newTerminals = new Map(terminals);
         newTerminals.set(id, instance);
@@ -4249,39 +4279,49 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
     }));
 
     const aiSessionId = terminal.aiSessionId;
-    const provider = terminal.aiProvider;
-    if (!aiSessionId || !provider) return;
+    if (!aiSessionId || getSessionProvider(copilotSessions, claudeCodeSessions, aiSessionId)) return;
 
-    // CopilotPanel's highlight effect bails when the session isn't in the
-    // loaded slice. Default cap is 314 (aiSessionLoadLimit); on a busy
-    // machine with 1500+ sessions, ~80% of panes' sessions won't be
-    // present and "Show in AI sessions" silently did nothing. Fetch the
-    // missing summary by id and prepend it so the panel can find it.
-    const list = provider === 'copilot' ? copilotSessions : claudeCodeSessions;
-    if (list.some((s) => s.id === aiSessionId)) return;
-
+    // The provider is not stored on a terminal. Look up full summary lists
+    // when the linked session is outside the currently loaded slice.
+    const claudeEvents = new Map<string, CopilotSessionSummary | null>();
+    pendingClaudeLookups.add(claudeEvents);
     try {
-      const fetched: CopilotSessionSummary | null = provider === 'copilot'
-        ? await (window.terminalAPI as any).getCopilotSession(aiSessionId)
-        : await (window.terminalAPI as any).getClaudeCodeSession(aiSessionId);
-      if (!fetched) return;
-      set((s) => {
-        // Re-check inside the set to avoid racing with a concurrent
-        // background load that may have just inserted the same row.
-        const existing = provider === 'copilot' ? s.copilotSessions : s.claudeCodeSessions;
-        if (existing.some((x) => x.id === fetched.id)) return s;
-        return provider === 'copilot'
-          ? {
-              copilotSessions: [fetched, ...existing],
-              aiSessionHighlightRequest: s.aiSessionHighlightRequest + 1,
-            }
-          : {
-              claudeCodeSessions: [fetched, ...existing],
-              aiSessionHighlightRequest: s.aiSessionHighlightRequest + 1,
-            };
-      });
+      await withCopilotSessionEvents(
+        () => Promise.all([
+          window.terminalAPI.listCopilotSessions(ALL_SESSIONS_LIMIT),
+          window.terminalAPI.listClaudeCodeSessions(ALL_SESSIONS_LIMIT),
+        ]),
+        ([copilotResult, claudeResult], events) => {
+          const current = get();
+          if (current.terminals.get(terminalId)?.aiSessionId !== aiSessionId ||
+              getSessionProvider(current.copilotSessions, current.claudeCodeSessions, aiSessionId)) return;
+          const copilotList = Array.isArray(copilotResult) ? copilotResult : copilotResult?.sessions ?? [];
+          const copilot = mergeCopilotSessionEvents(copilotList, events, false)
+            .find((session) => session.id === aiSessionId);
+          const claude = claudeEvents.has(aiSessionId)
+            ? claudeEvents.get(aiSessionId)
+            : (Array.isArray(claudeResult) ? claudeResult : claudeResult?.sessions ?? [])
+              .find((session) => session.id === aiSessionId);
+          const fetched = copilot ?? claude;
+          if (!fetched) {
+            console.warn('[showAiSessionsForPane] linked session not found');
+            return;
+          }
+          set((s) => copilot
+            ? {
+                copilotSessions: [fetched, ...s.copilotSessions],
+                aiSessionHighlightRequest: s.aiSessionHighlightRequest + 1,
+              }
+            : {
+                claudeCodeSessions: [fetched, ...s.claudeCodeSessions],
+                aiSessionHighlightRequest: s.aiSessionHighlightRequest + 1,
+              });
+        },
+      );
     } catch (err) {
       console.error('[showAiSessionsForPane] fetch by id failed:', err);
+    } finally {
+      pendingClaudeLookups.delete(claudeEvents);
     }
   },
 
@@ -4321,6 +4361,9 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
         const totalEligible = Array.isArray(result) ? sessions.length : (result?.totalEligible ?? sessions.length);
         const sqliteActive = !Array.isArray(result) && result?.sqliteActive === true;
         set({ copilotSessions: mergeCopilotSessionEvents(sessions, events), copilotSessionsTotal: totalEligible, copilotSqliteActive: sqliteActive });
+        for (const session of get().copilotSessions) {
+          if (session.kitchen) get().updateTerminalTitleFromSession(session, 'copilot');
+        }
         get().autoArchiveStaleSessions();
       },
     );
@@ -4352,13 +4395,12 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   },
 
   loadAllSessions: async () => {
-    const MAX = 999999;
     const generation = copilotSearchGeneration;
-    set({ copilotSessionsLimit: MAX, claudeCodeSessionsLimit: MAX });
+    set({ copilotSessionsLimit: ALL_SESSIONS_LIMIT, claudeCodeSessionsLimit: ALL_SESSIONS_LIMIT });
     await withCopilotSessionEvents(
       () => Promise.all([
-        window.terminalAPI.listCopilotSessions(MAX),
-        window.terminalAPI.listClaudeCodeSessions(MAX),
+        window.terminalAPI.listCopilotSessions(ALL_SESSIONS_LIMIT),
+        window.terminalAPI.listClaudeCodeSessions(ALL_SESSIONS_LIMIT),
       ]),
       ([copilotResult, claudeResult], events) => {
         const cSessions = Array.isArray(copilotResult) ? copilotResult : (copilotResult?.sessions ?? []);
@@ -4431,7 +4473,39 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   },
 
   updateTerminalTitleFromSession: (session: CopilotSessionSummary, sessionType?: 'copilot' | 'claude') => {
-    if (session.kitchen) return;
+    if (session.kitchen) {
+      const terminals = new Map(get().terminals);
+      let changed = false;
+      if (session.kitchenLive && session.kitchenPaneId) {
+        const current = terminals.get(session.kitchenPaneId);
+        if (!current || !KITCHEN_SESSION_ID.test(session.id) ||
+            !session.kitchenMode || !session.kitchenWorktreePath) return;
+        const title = current.customTitle || session.summary === session.id ? current.title : session.summary || current.title;
+        if (current.aiSessionId === session.id && current.kitchenLive === true &&
+            current.kitchenResume?.mode === session.kitchenMode &&
+            current.kitchenResume.worktreePath === session.kitchenWorktreePath && current.title === title) return;
+        terminals.set(current.id, {
+          ...current,
+          aiSessionId: session.id,
+          kitchenResume: { sessionId: session.id, mode: session.kitchenMode, worktreePath: session.kitchenWorktreePath },
+          kitchenLive: true,
+          startupCommand: '',
+          title,
+        });
+        changed = true;
+      } else if (session.kitchenLive === false) {
+        for (const [id, current] of terminals) {
+          if (current.aiSessionId === session.id && current.kitchenLive === true) {
+            terminals.set(id, { ...current, kitchenLive: false });
+            changed = true;
+          }
+        }
+      } else return;
+      if (!changed) return;
+      set({ terminals });
+      void get().saveSession();
+      return;
+    }
     try {
       (window as any).terminalAPI?.diagLog?.('renderer:ai-link-call', {
         sessionId: session.id,
@@ -4496,6 +4570,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
       const sessionCwd = normCwd(session.cwd);
       const eligible: string[] = [];
       for (const [id, t] of terminals) {
+        if (t.kitchenResume && t.kitchenLive !== false) continue;
         if (t.aiSessionId === session.id) continue;
         if (t.mode !== 'tiled' && t.mode !== 'floating') continue;
         if (normCwd(t.cwd) !== sessionCwd) continue;
@@ -4663,6 +4738,8 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
           // enable auto-title unless the user explicitly renamed the pane;
           // a first-command auto-title doesn't count.
           aiAutoTitle: isRelink ? true : !hasUserRename,
+          kitchenResume: undefined,
+          kitchenLive: undefined,
           customTitle: true,
           // The pane is now AI-linked. Clear the first-command marker so
           // a later UI rename behaves like a normal user rename. Clear
@@ -4799,6 +4876,12 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
       copilotSessions: s.copilotSessions.filter((x) => x.id !== sessionId),
       selectedCopilotSessionId: s.selectedCopilotSessionId === sessionId ? null : s.selectedCopilotSessionId,
     }));
+    const terminals = new Map(get().terminals);
+    for (const [id, current] of terminals) {
+      if (current.aiSessionId === sessionId && current.kitchenLive === true)
+        terminals.set(id, { ...current, kitchenLive: false });
+    }
+    set({ terminals });
   },
 
   // ── Claude Code session actions ────────────────────────────────────
@@ -4829,6 +4912,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   },
 
   addClaudeCodeSession: (session: CopilotSessionSummary) => {
+    recordClaudeLookupEvent(session.id, session);
     set((s) => ({
       claudeCodeSessions: [...s.claudeCodeSessions.filter((x) => x.id !== session.id), session],
     }));
@@ -4836,6 +4920,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   },
 
   updateClaudeCodeSession: (session: CopilotSessionSummary) => {
+    recordClaudeLookupEvent(session.id, session);
     const oldSession = get().claudeCodeSessions.find((x) => x.id === session.id);
     set((s) => {
       const next: Partial<TerminalStore> = {
@@ -4880,6 +4965,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   },
 
   removeClaudeCodeSession: (sessionId: string) => {
+    recordClaudeLookupEvent(sessionId, null);
     set((s) => ({
       claudeCodeSessions: s.claudeCodeSessions.filter((x) => x.id !== sessionId),
     }));

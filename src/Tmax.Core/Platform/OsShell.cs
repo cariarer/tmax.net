@@ -74,12 +74,23 @@ public static class OsShell
         }
     }
 
+    public static bool IsWebUri(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
     public static bool IsDangerous(string path) => DangerousExtensions.Contains(Path.GetExtension(path));
+
+    public static bool OpenWebUri(string uri) => IsWebUri(uri) && OpenWithDefaultHandler(uri);
 
     /// <returns>false when the path was refused or the launcher failed.</returns>
     public static bool OpenPath(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || IsDangerous(path)) return false;
+        return OpenWithDefaultHandler(path);
+    }
+
+    private static bool OpenWithDefaultHandler(string path)
+    {
         try
         {
             ProcessStartInfo psi;

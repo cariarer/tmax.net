@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
@@ -43,7 +44,7 @@ if (!windows) chmodSync(worktreeLauncher, 0o700);
 const kitchenRoot = join(dataDir, "Kitchen space '&%");
 mkdirSync(join(kitchenRoot, 'bin'), { recursive: true });
 writeFileSync(join(kitchenRoot, 'bin', 'kitchen.ps1'),
-  'Write-Output "kitchen-test-started"\nWrite-Output "launch-args=$($args -join \'|\')"\nWrite-Output "worktree=$($args[-1])"\nWrite-Output "mcp-config=$env:TMAX_MCP_CONFIG"\n');
+  'Write-Output "kitchen-test-started"\nWrite-Output "launch-args=$($args -join \'|\')"\nWrite-Output "worktree=$($args[-1])"\nWrite-Output "mcp-config=$env:TMAX_MCP_CONFIG"\nWrite-Output "pane=$env:TMAX_PANE_ID"\n');
 const shell = windows ? process.env.ComSpec : '/bin/sh';
 writeFileSync(join(dataDir, 'tmax-config.json'), JSON.stringify({
   defaultShellId: 'smoke',
@@ -271,6 +272,30 @@ try {
   assert.ok(terminalOutput().includes(join(discoveryDir, files[0])), 'The shell must receive its own MCP connection file');
   await winner('pty:kill', claim.paneId);
   console.log('PASS: exactly one window opens the terminal and requests the fixed kitchen launcher');
+
+  const resumedPanes = [];
+  for (let index = 0; index < 6; index++) {
+    const id = randomUUID();
+    const paneId = `resume-${index}`;
+    const mode = index % 2 ? 'dev' : 'release';
+    mkdirSync(join(kitchenRoot, 'user', 'copilot', 'session-state', id), { recursive: true });
+    await invoke('pty:create', {
+      id: paneId, shellPath: '', cwd: repoDir, cols: 80, rows: 24,
+      kitchenResume: { sessionId: id, mode, worktreePath: repoDir },
+    });
+    const output = () => events.filter(event => event.channel === 'pty:data' && event.args[0] === paneId)
+      .map(event => event.args[1]).join('');
+    await waitFor(() => output().includes(`pane=${paneId}`), 15000);
+    assert.ok(output().includes(`launch-args=${mode}|-WorktreePath|${repoDir}|--resume|${id}`),
+      'Each background pane must start its exact kitchen session and mode without keyboard input');
+    resumedPanes.push(paneId);
+  }
+  for (const paneId of resumedPanes) await invoke('pty:kill', paneId);
+  await assert.rejects(invoke('pty:create', {
+    id: 'missing-resume', cwd: repoDir,
+    kitchenResume: { sessionId: randomUUID(), mode: 'release', worktreePath: repoDir },
+  }), /not present/i);
+  console.log('PASS: six kitchens resume exact sessions automatically; missing sessions are rejected');
 
   const failedCount = events.filter(event => event.channel === 'kitchen:openTerminal').length;
   const failed = callTool('kitchen_start', { worktreePath: repoDir });

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
 using Tmax.App.Kitchen;
 using Tmax.Core.Pty;
 
@@ -29,7 +30,12 @@ public static class PtyChannels
         rpc.Handle(Create, async (args, ct) =>
         {
             var options = args.Get<PtyCreateOptions>(0);
-            var info = await kitchen.CreateKitchenPtyAsync(options, ct) ?? await pty.CreateAsync(options, ct);
+            var resume = args[0].TryGetProperty("kitchenResume", out var value) && value.ValueKind != JsonValueKind.Null
+                ? value.Deserialize<KitchenResume>(RpcServer.Json) ?? throw new ArgumentException("Invalid Kitchen resume request.")
+                : null;
+            var info = resume is not null
+                ? await kitchen.ResumeAsync(options, resume, ct)
+                : await kitchen.CreateKitchenPtyAsync(options, ct) ?? await pty.CreateAsync(options, ct);
             return new { id = info.Id, pid = info.Pid };
         });
         rpc.Handle(Write, (args, ct) =>

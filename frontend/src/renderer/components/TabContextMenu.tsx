@@ -9,6 +9,7 @@ export interface ContextMenuPosition {
   x: number;
   y: number;
   terminalId: TerminalId;
+  selectedAtOpen?: TerminalId[];
 }
 
 interface TabContextMenuProps {

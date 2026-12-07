@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, expect, test, vi } from 'vitest';
-import type { AppConfig, TerminalInstance } from '../../../src/renderer/state/types';
+import type { AppConfig, LayoutNode, TerminalInstance } from '../../../src/renderer/state/types';
+import type { CopilotSessionSummary, KitchenResume } from '../../../src/shared/copilot-types';
 
 const getCopilotSession = vi.fn(async () => ({ workspace: { cwd: '/project' } }));
 const saveSession = vi.fn(async (_value: unknown) => {});
@@ -55,6 +56,7 @@ beforeEach(() => {
   });
   getCopilotSession.mockClear();
   saveSession.mockClear();
+  window.terminalAPI.loadSession = async () => null;
 });
 
 test('a reported kitchen session does not claim an unrelated pane in the same directory', () => {
@@ -333,4 +335,240 @@ test('a kitchen start does not require a default shell profile', async () => {
   expect(complete).toHaveBeenCalledWith('request-no-default', 'claim', undefined);
   expect(useTerminalStore.getState().terminals.has('kitchen-no-default')).toBe(true);
   unsubscribe();
+});
+
+test.each(['copilot', 'claude-code'] as const)(
+  'finds an unloaded %s session when showing it from a pane',
+  async (provider) => {
+    const session = { ...kitchen, provider, kitchen: false };
+    const listCopilotSessions = vi.fn(async () => ({ sessions: provider === 'copilot' ? [session] : [], totalEligible: 1 }));
+    const listClaudeCodeSessions = vi.fn(async () => ({ sessions: provider === 'claude-code' ? [session] : [], totalEligible: 1 }));
+    Object.assign(window.terminalAPI, { listCopilotSessions, listClaudeCodeSessions });
+    useTerminalStore.setState({ terminals: new Map([['pane-1', { ...pane, aiSessionId: session.id }]]) });
+
+    await useTerminalStore.getState().showAiSessionsForPane('pane-1');
+
+    const state = useTerminalStore.getState();
+    expect(state.showCopilotPanel).toBe(true);
+    expect(provider === 'copilot' ? state.copilotSessions : state.claudeCodeSessions).toContainEqual(session);
+    expect(listCopilotSessions).toHaveBeenCalledOnce();
+    expect(listClaudeCodeSessions).toHaveBeenCalledOnce();
+  },
+);
+
+test('does not reload an already visible linked session', async () => {
+  const listCopilotSessions = vi.fn();
+  const listClaudeCodeSessions = vi.fn();
+  Object.assign(window.terminalAPI, { listCopilotSessions, listClaudeCodeSessions });
+  useTerminalStore.setState({
+    terminals: new Map([['pane-1', { ...pane, aiSessionId: kitchen.id }]]),
+    copilotSessions: [kitchen],
+  });
+
+  await useTerminalStore.getState().showAiSessionsForPane('pane-1');
+
+  expect(listCopilotSessions).not.toHaveBeenCalled();
+  expect(listClaudeCodeSessions).not.toHaveBeenCalled();
+});
+
+test('ignores a session lookup after the pane is relinked', async () => {
+  let resolve!: (value: { sessions: typeof kitchen[]; totalEligible: number }) => void;
+  const response = new Promise<{ sessions: typeof kitchen[]; totalEligible: number }>(r => { resolve = r; });
+  Object.assign(window.terminalAPI, {
+    listCopilotSessions: () => response,
+    listClaudeCodeSessions: async () => ({ sessions: [], totalEligible: 0 }),
+  });
+  useTerminalStore.setState({ terminals: new Map([['pane-1', { ...pane, aiSessionId: kitchen.id }]]) });
+
+  const loading = useTerminalStore.getState().showAiSessionsForPane('pane-1');
+  useTerminalStore.setState({ terminals: new Map([['pane-1', { ...pane, aiSessionId: 'other' }]]) });
+  resolve({ sessions: [kitchen], totalEligible: 1 });
+  await loading;
+
+  expect(useTerminalStore.getState().copilotSessions).toEqual([]);
+});
+
+test.each(['copilot', 'claude-code'] as const)('does not reintroduce a %s session removed during lookup', async (provider) => {
+  let resolve!: (value: { sessions: CopilotSessionSummary[]; totalEligible: number }) => void;
+  const response = new Promise<{ sessions: CopilotSessionSummary[]; totalEligible: number }>(r => { resolve = r; });
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    Object.assign(window.terminalAPI, {
+      listCopilotSessions: () => provider === 'copilot' ? response : Promise.resolve({ sessions: [], totalEligible: 0 }),
+      listClaudeCodeSessions: () => provider === 'claude-code' ? response : Promise.resolve({ sessions: [], totalEligible: 0 }),
+    });
+    useTerminalStore.setState({ terminals: new Map([['pane-1', { ...pane, aiSessionId: kitchen.id }]]) });
+
+    const loading = useTerminalStore.getState().showAiSessionsForPane('pane-1');
+    if (provider === 'copilot') useTerminalStore.getState().removeCopilotSession(kitchen.id);
+    else useTerminalStore.getState().removeClaudeCodeSession(kitchen.id);
+    resolve({ sessions: [{ ...kitchen, provider }], totalEligible: 1 });
+    await loading;
+
+    expect(useTerminalStore.getState().copilotSessions).toEqual([]);
+    expect(useTerminalStore.getState().claudeCodeSessions).toEqual([]);
+  } finally {
+    warning.mockRestore();
+  }
+});
+
+test('restores legacy terminals with the required instance defaults', async () => {
+  Object.assign(window.terminalAPI, {
+    loadSession: async () => ({ terminals: [{ title: 'Saved', shellProfileId: 'shell', cwd: '/project' }] }),
+    createPty: async (options: { id: string }) => ({ id: options.id, pid: 456 }),
+  });
+  useTerminalStore.setState({
+    config: { defaultShellId: 'shell', shells: [{ id: 'shell', name: 'Shell', path: '/bin/sh', args: [] }] } as AppConfig,
+    terminals: new Map(),
+    layout: { tilingRoot: null, floatingPanels: [] },
+  });
+
+  expect(await useTerminalStore.getState().restoreSession()).toBe(true);
+  expect([...useTerminalStore.getState().terminals.values()][0]).toMatchObject({
+    title: 'Saved', customTitle: true, lastProcess: '', startupCommand: '',
+  });
+});
+
+const exactKitchen = (index: number): CopilotSessionSummary => ({
+  ...kitchen,
+  id: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+  summary: `Kitchen ${index}`,
+  kitchenLive: true,
+  kitchenPaneId: `pane-${index}`,
+  kitchenMode: index % 2 ? 'release' : 'dev',
+  kitchenWorktreePath: '/project',
+  status: 'idle',
+});
+
+test('six kitchens in one directory retain exact identities through save and restore', async () => {
+  vi.useFakeTimers();
+  try {
+    await useTerminalStore.getState().restoreSession();
+    const sessions = Array.from({ length: 6 }, (_, i) => exactKitchen(i + 1));
+    const leaf = (index: number): LayoutNode => ({ kind: 'leaf', terminalId: `pane-${index}` });
+    const tree: LayoutNode = { kind: 'split', id: 'split', direction: 'horizontal', splitRatio: 0.5,
+      first: leaf(1), second: leaf(2) };
+    const floating = (index: number) => ({ terminalId: `pane-${index}`, x: 10, y: 20, width: 600, height: 400, zIndex: 100 });
+    const config = { defaultShellId: 'shell', shells: [{ id: 'shell', name: 'Shell', path: '/bin/sh', args: [] }] } as AppConfig;
+    useTerminalStore.setState({
+      config,
+      terminals: new Map(sessions.map((session, i) => [session.kitchenPaneId!, {
+        ...pane, id: session.kitchenPaneId!, title: `Custom ${i + 1}`, customTitle: true,
+      }])),
+      focusedTerminalId: 'pane-6',
+      layout: { tilingRoot: tree, floatingPanels: [floating(3)] },
+      workspaces: new Map([
+        ['first', { id: 'first', name: 'First', layout: { tilingRoot: tree, floatingPanels: [floating(3)] } }],
+        ['second', { id: 'second', name: 'Second', layout: { tilingRoot: {
+          kind: 'split', id: 'other', direction: 'vertical', splitRatio: 0.5, first: leaf(4), second: leaf(5),
+        }, floatingPanels: [floating(6)] } }],
+      ]),
+      activeWorkspaceId: 'first',
+    });
+    for (const session of sessions) useTerminalStore.getState().addCopilotSession(session);
+    await useTerminalStore.getState().saveSession(true);
+    const snapshot = saveSession.mock.calls[0][0];
+    const createPty = vi.fn(async (options: { id: string; kitchenResume?: KitchenResume }) => ({ id: options.id, pid: 456 }));
+    const writePty = vi.fn();
+    Object.assign(window.terminalAPI, { loadSession: async () => snapshot, createPty, writePty });
+    useTerminalStore.setState({ terminals: new Map(), copilotSessions: [] });
+
+    expect(await useTerminalStore.getState().restoreSession()).toBe(true);
+    expect(createPty).toHaveBeenCalledTimes(6);
+    expect(createPty.mock.calls.map(([options]) => options.kitchenResume?.sessionId).sort())
+      .toEqual(sessions.map(session => session.id).sort());
+    for (const [options] of createPty.mock.calls) {
+      const source = sessions.find(session => session.id === options.kitchenResume?.sessionId)!;
+      expect(options.kitchenResume?.mode).toBe(source.kitchenMode);
+      const restored = useTerminalStore.getState().terminals.get(options.id)!;
+      expect(restored.aiSessionId).toBe(source.id);
+      expect(restored.title).toBe(`Custom ${sessions.indexOf(source) + 1}`);
+      expect(restored.startupCommand).toBe('');
+      useTerminalStore.getState().updateCopilotSession({ ...source, kitchenPaneId: options.id });
+      expect(useTerminalStore.getState().terminals.get(options.id)?.aiSessionId).toBe(source.id);
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(writePty).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('initial session loading binds a live idle kitchen only to its reported pane', async () => {
+  const session = exactKitchen(1);
+  Object.assign(window.terminalAPI, { listCopilotSessions: async () => ({ sessions: [session], totalEligible: 1 }) });
+  useTerminalStore.setState({
+    terminals: new Map([['pane-1', { ...pane }], ['other', { ...pane, id: 'other' }]]),
+    focusedTerminalId: 'other',
+  });
+
+  await useTerminalStore.getState().loadCopilotSessions();
+
+  expect(useTerminalStore.getState().terminals.get('pane-1')?.aiSessionId).toBe(session.id);
+  expect(useTerminalStore.getState().terminals.get('other')?.aiSessionId).toBeUndefined();
+});
+
+test('a pending kitchen resume is not stopped by old history or stolen by another session', () => {
+  const session = exactKitchen(1);
+  const resume: KitchenResume = { sessionId: session.id, mode: 'release', worktreePath: '/project' };
+  useTerminalStore.setState({ terminals: new Map([['pane-1', { ...pane, aiSessionId: session.id, kitchenResume: resume }]]) });
+
+  useTerminalStore.getState().updateCopilotSession({ ...session, kitchenLive: false });
+  useTerminalStore.getState().addCopilotSession({ ...kitchen, id: 'other', kitchen: false });
+
+  expect(useTerminalStore.getState().terminals.get('pane-1')).toMatchObject({ aiSessionId: session.id, kitchenResume: resume });
+  expect(useTerminalStore.getState().terminals.get('pane-1')?.kitchenLive).toBeUndefined();
+});
+
+test('a resumed kitchen UUID fallback does not replace its saved pane title', () => {
+  const session = exactKitchen(1);
+  useTerminalStore.setState({ terminals: new Map([['pane-1', { ...pane, title: 'My running kitchen' }]]) });
+
+  useTerminalStore.getState().addCopilotSession({ ...session, summary: session.id });
+
+  expect(useTerminalStore.getState().terminals.get('pane-1')?.title).toBe('My running kitchen');
+});
+
+test('an ended kitchen is not restarted on the next save', async () => {
+  const session = exactKitchen(1);
+  useTerminalStore.setState({ layout: { tilingRoot: { kind: 'leaf', terminalId: 'pane-1' }, floatingPanels: [] } });
+  useTerminalStore.getState().addCopilotSession(session);
+  useTerminalStore.getState().updateCopilotSession({ ...session, kitchenLive: false });
+
+  await useTerminalStore.getState().saveSession(true);
+
+  const snapshot = saveSession.mock.calls[0][0] as { tree: { terminal: { kitchenResume?: KitchenResume; startupCommand: string } } };
+  expect(snapshot.tree.terminal.kitchenResume).toBeUndefined();
+  expect(snapshot.tree.terminal.startupCommand).toBe('');
+});
+
+test('a failed exact resume reports the error and opens only a shell, never another AI session', async () => {
+  vi.useFakeTimers();
+  try {
+    const session = exactKitchen(1);
+    const resume: KitchenResume = { sessionId: session.id, mode: 'release', worktreePath: '/project' };
+    const createPty = vi.fn()
+      .mockRejectedValueOnce(new Error('Session not present'))
+      .mockResolvedValueOnce({ id: 'restored', pid: 456 });
+    const writePty = vi.fn();
+    Object.assign(window.terminalAPI, { createPty, writePty, loadSession: async () => ({
+      tree: { kind: 'leaf', terminal: { ...pane, title: 'My Kitchen', kitchenResume: resume, startupCommand: 'copilot --continue' } },
+    }) });
+    useTerminalStore.setState({
+      config: { defaultShellId: 'shell', shells: [{ id: 'shell', name: 'Shell', path: '/bin/sh', args: [] }] } as AppConfig,
+    });
+
+    expect(await useTerminalStore.getState().restoreSession()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(createPty.mock.calls[0][0].kitchenResume).toEqual(resume);
+    expect(createPty.mock.calls[1][0].kitchenResume).toBeUndefined();
+    expect(writePty).not.toHaveBeenCalled();
+    expect(useTerminalStore.getState().toastNotifications[0]?.message).toContain('Session not present');
+    expect([...useTerminalStore.getState().terminals.values()][0]).toMatchObject({
+      title: 'My Kitchen', aiSessionId: session.id, kitchenLive: false, startupCommand: '',
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 });

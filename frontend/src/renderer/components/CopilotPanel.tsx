@@ -409,9 +409,9 @@ const CopilotPanel: React.FC = () => {
   };
 
   const getSessionLifecycle = useCallback((s: CopilotSessionSummary): SessionLifecycle => {
+    if (s.kitchen) return s.kitchenLive === false ? 'completed' : 'active';
     const override = lifecycleOverrides[s.id];
     if (override) return override;
-    if (s.kitchen) return 'active';
     const thresholdMs = oldSessionDays * 24 * 60 * 60 * 1000;
     if (s.lastActivityTime && s.lastActivityTime < Date.now() - thresholdMs) return 'old';
     return 'active';
@@ -453,7 +453,7 @@ const CopilotPanel: React.FC = () => {
 
     // Filter to running (non-idle) sessions only
     if (showRunningOnly) {
-      all = all.filter((s) => s.status !== 'idle');
+      all = all.filter((s) => s.status !== 'idle' || (s.kitchen && s.kitchenLive !== false));
     }
 
     // Deduplicate by session ID
@@ -1421,9 +1421,12 @@ const CopilotPanel: React.FC = () => {
                 {session.cwd && (
                   <div className="ai-session-cwd" title={session.cwd}>{cwdLabel(session.cwd)}</div>
                 )}
-                {active && (
-                  <div className="ai-session-status" style={{ color: STATUS_COLORS[session.status] }}>
-                    {STATUS_LABELS[session.status]}
+                {session.goal && (
+                  <div className="ai-session-subtitle" title={session.goal}>Goal: {session.goal}</div>
+                )}
+                {(active || (session.kitchen && session.kitchenLive !== false)) && (
+                  <div className="ai-session-status" style={{ color: STATUS_COLORS[displayStatus] }}>
+                    {STATUS_LABELS[displayStatus]}
                   </div>
                 )}
                 <div className="ai-session-meta">
@@ -1455,7 +1458,7 @@ const CopilotPanel: React.FC = () => {
                 📌
               </button>
               {/* Complete button (Active tab) or Reactivate button (Completed/Old tabs) */}
-              {lifecycleTab === 'active' && (
+              {!session.kitchen && lifecycleTab === 'active' && (
                 <button
                   className="ai-session-lifecycle-btn ai-session-complete-btn"
                   title="Mark as completed"
@@ -1467,7 +1470,7 @@ const CopilotPanel: React.FC = () => {
                   ✓
                 </button>
               )}
-              {(lifecycleTab === 'completed' || lifecycleTab === 'old') && (
+              {!session.kitchen && (lifecycleTab === 'completed' || lifecycleTab === 'old') && (
                 <button
                   className="ai-session-lifecycle-btn ai-session-reactivate-btn"
                   title="Move back to Active"
@@ -1578,8 +1581,11 @@ const CopilotPanel: React.FC = () => {
             </>
           )}
           <div className="context-menu-separator" />
-          {(() => {
-            const targets = selectedSessionIds.size > 1 ? Array.from(selectedSessionIds) : [ctxMenu.session.id];
+          {!ctxMenu.session.kitchen && (() => {
+            const targets = selectedSessionIds.size > 1
+              ? Array.from(selectedSessionIds).filter((id) =>
+                ![...copilotSessions, ...claudeCodeSessions].some((session) => session.id === id && session.kitchen))
+              : [ctxMenu.session.id];
             const currentLifecycle = getSessionLifecycle(ctxMenu.session);
             return (
               <>

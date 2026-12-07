@@ -6,6 +6,7 @@ public sealed class KitchenSessionCatalog : ISessionMonitorEvents
     private readonly Dictionary<string, Dictionary<string, SessionSummary>> _files = [];
     private readonly HashSet<FileScan> _scans = [];
     private readonly Dictionary<string, SessionSummary> _live = [];
+    private readonly Dictionary<string, SessionSummary> _history = [];
 
     public event Action<SessionSummary>? SessionAdded;
     public event Action<SessionSummary>? SessionUpdated;
@@ -32,6 +33,26 @@ public sealed class KitchenSessionCatalog : ISessionMonitorEvents
                 var before = Effective(id);
                 if (next.TryGetValue(id, out var session)) _live[id] = session with { Kitchen = true };
                 else _live.Remove(id);
+                Publish(id, before);
+            }
+
+        }
+    }
+
+    public void SetKitchenSessions(IEnumerable<SessionSummary> sessions, IEnumerable<SessionSummary> history)
+    {
+        var nextLive = sessions.ToDictionary(session => session.Id);
+        var nextHistory = history.ToDictionary(session => session.Id);
+        lock (_lock)
+        {
+            foreach (var id in _live.Keys.Union(_history.Keys).Union(nextLive.Keys).Union(nextHistory.Keys).ToList())
+            {
+                var before = Effective(id);
+                if (nextLive.TryGetValue(id, out var live)) _live[id] = live with { Kitchen = true, KitchenLive = true };
+                else _live.Remove(id);
+                if (nextHistory.TryGetValue(id, out var ended))
+                    _history[id] = ended with { Kitchen = true, KitchenLive = false, Status = SessionStatus.Idle, Goal = null };
+                else _history.Remove(id);
                 Publish(id, before);
             }
         }
@@ -108,7 +129,7 @@ public sealed class KitchenSessionCatalog : ISessionMonitorEvents
     }
 
     private List<SessionSummary> Snapshot() =>
-        _files.Keys.Concat(_live.Keys).Distinct().Select(id => Effective(id)!).ToList();
+        _files.Keys.Concat(_live.Keys).Concat(_history.Keys).Distinct().Select(id => Effective(id)!).ToList();
 
     private void ApplyScannedFiles(FileScan scan, IEnumerable<SessionSummary> files)
     {
@@ -125,7 +146,8 @@ public sealed class KitchenSessionCatalog : ISessionMonitorEvents
     {
         _files.TryGetValue(id, out var sources);
         var file = sources?.GetValueOrDefault("") ?? sources?.OrderBy(pair => pair.Key, StringComparer.Ordinal).FirstOrDefault().Value;
-        if (!_live.TryGetValue(id, out var live)) return file;
+        if (!_live.TryGetValue(id, out var live))
+            return _history.TryGetValue(id, out var history) ? history : file;
         if (file is null) return live;
         return file with
         {
@@ -133,6 +155,11 @@ public sealed class KitchenSessionCatalog : ISessionMonitorEvents
             Cwd = live.Cwd,
             Summary = live.Summary,
             Status = live.Status,
+            KitchenLive = live.KitchenLive,
+            KitchenPaneId = live.KitchenPaneId,
+            KitchenMode = live.KitchenMode,
+            KitchenWorktreePath = live.KitchenWorktreePath,
+            Goal = live.Goal,
             LastActivityTime = Math.Max(file.LastActivityTime, live.LastActivityTime),
         };
     }

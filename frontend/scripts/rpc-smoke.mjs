@@ -80,6 +80,51 @@ if ((await invoke('config:get')).tabMode !== 'workspaces') fail('config:set not 
 if (JSON.parse(readFileSync(join(dataDir, 'tmax-config.json'), 'utf8')).tabMode !== 'workspaces') fail('config not persisted');
 console.log(`ok  config get/set persisted (${config.shells.length} shells, default ${config.defaultShellId})`);
 
+const observer = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+await new Promise((resolve, reject) => { observer.onopen = resolve; observer.onerror = reject; });
+const terminalConfigChanged = new Promise((resolve) => {
+  const timeout = setTimeout(() => fail('terminal config change was not broadcast'), 4000);
+  observer.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    if (message.type !== 'event' || message.channel !== 'config:set' || message.args[0] !== 'terminal') return;
+    clearTimeout(timeout);
+    resolve(message.args[1]);
+  };
+});
+await invoke('config:set', 'terminal', { ...config.terminal, linkActivation: 'modifier' });
+if ((await terminalConfigChanged).linkActivation !== 'modifier') fail('terminal config change has the wrong value');
+const concurrentCount = 8;
+const lastTerminalChange = new Promise((resolve) => {
+  const timeout = setTimeout(() => fail('concurrent terminal changes were not broadcast'), 5000);
+  let received = 0;
+  observer.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    if (message.type !== 'event' || message.channel !== 'config:set' || message.args[0] !== 'terminal') return;
+    if (++received === concurrentCount) {
+      clearTimeout(timeout);
+      resolve(message.args[1]);
+    }
+  };
+});
+await Promise.all(Array.from({ length: concurrentCount }, (_, index) =>
+  invoke('config:set', 'terminal', { ...config.terminal, linkActivation: index % 2 ? 'click' : 'disabled', syncTestSequence: index })));
+const lastChange = await lastTerminalChange;
+if (lastChange.syncTestSequence !== (await invoke('config:get')).terminal.syncTestSequence) {
+  fail('concurrent terminal updates left another window with a stale value');
+}
+observer.close();
+console.log('ok  terminal config change reaches another window');
+
+for (const unsafeUrl of ['file:///tmp/tool.txt', 'javascript:alert(1)']) {
+  try {
+    await invoke('shell:openPath', unsafeUrl, true);
+    fail('non-web URI was accepted for browser opening');
+  } catch {
+    // Expected: web-only requests cannot open files or other schemes.
+  }
+}
+console.log('ok  web-only opening rejects non-web URIs');
+
 await invoke('session:save', { tabs: ['a'] });
 if ((await invoke('session:load'))?.tabs?.[0] !== 'a') fail('session round trip');
 console.log('ok  session save/load');

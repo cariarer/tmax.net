@@ -197,7 +197,7 @@ const App: React.FC = () => {
 
     // Save session before window closes
     const handleBeforeUnload = () => {
-      useTerminalStore.getState().saveSession();
+      void useTerminalStore.getState().saveSession(true);
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
 

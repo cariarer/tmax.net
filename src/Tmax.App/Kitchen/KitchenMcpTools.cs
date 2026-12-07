@@ -2,6 +2,7 @@ using System.ComponentModel;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using Tmax.Core.AiSessions;
+using Tmax.Core.Config;
 using Tmax.Core.Git;
 using Tmax.Core.Platform;
 
@@ -71,14 +72,21 @@ public sealed class KitchenMcpTools
 }
 
 /// <summary>Polls the kitchen live-session registry; polling also notices kitchens that died without cleanup.</summary>
-public sealed class KitchenLiveSessionWatcher(KitchenSessionCatalog catalog) : BackgroundService
+public sealed class KitchenLiveSessionWatcher(KitchenSessionCatalog catalog, ILogger<KitchenLiveSessionWatcher> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // TMAX_KITCHEN_LIVE_DIR isolates tests from the real registry, like TMAX_DATA_DIR.
         var root = Environment.GetEnvironmentVariable("TMAX_KITCHEN_LIVE_DIR") is { Length: > 0 } dir ? dir : KitchenLiveRegistry.DefaultRoot;
+        var kitchenRoot = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(root))!;
+        using var history = new KitchenSessionHistory(kitchenRoot, Path.Combine(AppPaths.DataDir, "kitchen-completed"),
+            (path, error) => logger.LogWarning(error, "Kitchen history could not be read or written: {Path}", path));
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
-        do catalog.SetLiveSessions(KitchenLiveRegistry.Read(root));
+        do
+        {
+            var live = history.ReconcileLive(root, KitchenLiveRegistry.Read(root));
+            catalog.SetKitchenSessions(live, history.Read(live));
+        }
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 }

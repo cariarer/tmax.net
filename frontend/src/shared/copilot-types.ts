@@ -40,6 +40,17 @@ export interface CopilotSessionSummary {
   wsl?: boolean;
   wslDistro?: string;
   kitchen?: boolean;
+  kitchenLive?: boolean;
+  kitchenPaneId?: string;
+  kitchenMode?: 'dev' | 'release';
+  kitchenWorktreePath?: string;
+  goal?: string;
+}
+
+export interface KitchenResume {
+  sessionId: string;
+  mode: 'dev' | 'release';
+  worktreePath: string;
 }
 
 // ClawPilot rides on the Copilot SDK, so its sessions share the same

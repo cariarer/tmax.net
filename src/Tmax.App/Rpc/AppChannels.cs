@@ -19,6 +19,14 @@ public static class AppChannels
             config.Set(args.Get<string>(0), ToNode(args, 1));
             return Task.CompletedTask;
         });
+        // Reuse the original config:set channel for terminal-setting events to other windows.
+        var terminalChangeLock = new object();
+        config.Changed += (key, _) =>
+        {
+            if (key != "terminal") return;
+            lock (terminalChangeLock)
+                rpc.Broadcast("config:set", key, config.Get(key));
+        };
         rpc.Handle("config:open", (_, _) =>
         {
             OsShell.OpenPath(config.Path);
@@ -65,7 +73,11 @@ public static class AppChannels
         rpc.Handle("shell:openPath", (args, _) =>
         {
             var path = args.Get<string>(0);
-            if (OsShell.IsDangerous(path)) logger.LogWarning("Blocked openPath for {Extension}", Path.GetExtension(path));
+            if (args.Opt<bool?>(1) == true)
+            {
+                if (!OsShell.OpenWebUri(path)) throw new InvalidOperationException("Failed to open web link.");
+            }
+            else if (OsShell.IsDangerous(path)) logger.LogWarning("Blocked openPath for {Extension}", Path.GetExtension(path));
             else OsShell.OpenPath(path);
             return Task.CompletedTask;
         });

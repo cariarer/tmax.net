@@ -16,6 +16,7 @@ interface UseDragTerminalResult {
   handleDragStart: (event: DragStartEvent) => void;
   handleDragOver: (event: DragOverEvent) => void;
   handleDragEnd: (event: DragEndEvent) => void;
+  handleDragCancel: () => void;
   sensors: ReturnType<typeof useSensors>;
 }
 

@@ -12,7 +12,7 @@ import { IPC } from '../shared/ipc-channels';
 import type { DiffMode, DiffResult, AnnotatedFile } from '../shared/diff-types';
 import type { RepoWorktrees } from '../shared/worktree-types';
 import type { BacklogTask } from '../shared/backlog-types';
-import type { CopilotSessionSummary } from '../shared/copilot-types';
+import type { CopilotSessionSummary, KitchenResume } from '../shared/copilot-types';
 import type { Backend } from '../backend';
 import * as clip from './clipboard';
 import type { ClipboardSnapshot } from './clipboard';
@@ -45,6 +45,7 @@ export interface TerminalAPI {
     rows: number;
     wslDistro?: string;
     requireCwd?: boolean;
+    kitchenResume?: KitchenResume;
   }): Promise<{ id: string; pid: number }>;
   onKitchenOpenTerminal(cb: (requestId: string) => void): () => void;
   claimKitchenTerminal(requestId: string): Promise<{ cwd: string; paneId: string; claimToken: string; kitchenStart: boolean } | null>;
@@ -59,6 +60,7 @@ export interface TerminalAPI {
   disablePtyExternalTitle(id: string): void;
   getConfig(): Promise<Record<string, unknown>>;
   setConfig(key: string, value: unknown): Promise<void>;
+  onTerminalConfigChanged(cb: (config: unknown) => void): () => void;
   clipboardRead(): string;
   clipboardReadHTML(): string;
   clipboardWrite(text: string): void;
@@ -120,6 +122,7 @@ export interface TerminalAPI {
   backlogSaveImage(projectPath: string): Promise<{ ok: boolean; relPath?: string; error?: string }>;
   // Present in the original preload object but missing from its interface.
   openPath(filePath: string): Promise<unknown>;
+  openWebLink(uri: string): Promise<void>;
   saveSession(data: unknown): Promise<void>;
   loadSession(): Promise<unknown>;
   detachTerminal(id: string): Promise<unknown>;
@@ -163,6 +166,9 @@ export function createTerminalAPI(backend: Backend, showContextMenu: () => Promi
     // ── Config / keybindings ─────────────────────────────────────────
     getConfig: () => inv(IPC.CONFIG_GET),
     setConfig: (key, value) => inv(IPC.CONFIG_SET, key, value),
+    onTerminalConfigChanged: (cb) => on(IPC.CONFIG_SET, (key: string, value: unknown) => {
+      if (key === 'terminal') cb(value);
+    }),
     openConfigFile: () => inv(IPC.CONFIG_OPEN),
     getKeybindings: () => inv(IPC.KEYBINDINGS_GET),
     openKeybindingsFile: () => inv(IPC.KEYBINDINGS_OPEN_FILE),
@@ -188,6 +194,7 @@ export function createTerminalAPI(backend: Backend, showContextMenu: () => Promi
 
     // ── Shell / session ──────────────────────────────────────────────
     openPath: (filePath: string) => inv(IPC.OPEN_PATH, filePath),
+    openWebLink: (uri) => inv(IPC.OPEN_PATH, uri, true),
     saveSession: (data: unknown) => inv(IPC.SESSION_SAVE, data),
     loadSession: () => inv(IPC.SESSION_LOAD),
     syncSessionNameOverrides: (overrides) => send(IPC.SESSION_NAME_OVERRIDES_SYNC, overrides),

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using Tmax.App.Rpc;
+using Tmax.Core.AiSessions;
 using Tmax.Core.Platform;
 using Tmax.Core.Pty;
 
@@ -142,6 +143,28 @@ public sealed class KitchenTerminalRequests
         }
     }
 
+    internal Task<PtyInfo> ResumeAsync(PtyCreateOptions options, KitchenResume resume, CancellationToken ct)
+    {
+        if (!Guid.TryParseExact(resume.SessionId, "D", out _))
+            throw new ArgumentException("An exact Kitchen session UUID is required.");
+        if (!string.IsNullOrEmpty(options.WslDistro))
+            throw new ArgumentException("Kitchen resume requires a native terminal.");
+        if (string.IsNullOrWhiteSpace(resume.WorktreePath) ||
+            !Path.IsPathFullyQualified(resume.WorktreePath) || !Directory.Exists(resume.WorktreePath))
+            throw new ArgumentException("The Kitchen working directory no longer exists.");
+        var root = InstallationRoot();
+        if (!Directory.Exists(Path.Combine(root, "user", "copilot", "session-state", resume.SessionId)))
+            throw new InvalidOperationException($"Kitchen session {resume.SessionId} is not present in the shared local session store.");
+        var ended = KitchenLiveRegistry.IsEnded(Path.Combine(root, "live-sessions"), resume.SessionId);
+        if (ended is null)
+            throw new InvalidOperationException($"Cannot determine whether Kitchen session {resume.SessionId} is running.");
+        if (!ended.Value)
+            throw new InvalidOperationException($"Kitchen session {resume.SessionId} is already running.");
+        var cwd = Path.GetFullPath(resume.WorktreePath);
+        return _createPty(options with { Cwd = cwd, RequireCwd = true, Env = null },
+            KitchenProfile(cwd, resume.Mode, resume.SessionId), ct);
+    }
+
     public bool IsTerminalStartPending(string paneId) =>
         _pending.Values.Any(request => request.PaneId == paneId);
 
@@ -266,13 +289,18 @@ public sealed class KitchenTerminalRequests
         }
     }
 
-    private static ShellProfile KitchenProfile(string cwd, string mode)
+    private static string InstallationRoot()
     {
         var root = Environment.GetEnvironmentVariable("TMAX_KITCHEN_ROOT")
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "GizmosKitchen");
         if (!Path.IsPathFullyQualified(root))
             throw new ArgumentException("The kitchen installation root must be absolute.");
-        root = Path.GetFullPath(root);
+        return Path.GetFullPath(root);
+    }
+
+    private static ShellProfile KitchenProfile(string cwd, string mode, string? resumeSessionId = null)
+    {
+        var root = InstallationRoot();
         var shim = Path.Combine(root, "bin", "kitchen.ps1");
         if (!File.Exists(shim))
             throw new InvalidOperationException("The kitchen launcher is not installed at the configured root.");
@@ -305,7 +333,9 @@ public sealed class KitchenTerminalRequests
             "release" => " release",
             _ => throw new ArgumentException("Mode must be auto, dev or release."),
         };
-        var command = $"$null = [Console]::ReadLine(); & {Literal(pwsh)} -NoProfile -File {Literal(shim)}{modeArg} -WorktreePath {Literal(cwd)}";
+        var wait = resumeSessionId is null ? "$null = [Console]::ReadLine(); " : "";
+        var resumeArg = resumeSessionId is null ? "" : $" --resume {Literal(resumeSessionId)}";
+        var command = $"{wait}& {Literal(pwsh)} -NoProfile -File {Literal(shim)}{modeArg} -WorktreePath {Literal(cwd)}{resumeArg}";
         var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
         return new ShellProfile("kitchen", "Kitchen", pwsh, ["-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand", encoded]);
     }

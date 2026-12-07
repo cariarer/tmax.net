@@ -6,6 +6,7 @@ import { isMac, isLetterShortcut } from './utils/platform';
 import { prepareClipboardPaste, resolveClipboardPaste } from './utils/paste';
 import { applyChromeVarsFromTheme } from './utils/theme-chrome';
 import { observeDetachedTitle } from './utils/detached-title';
+import { configureTerminalLinks } from './utils/terminal-links';
 import '@xterm/xterm/css/xterm.css';
 
 function hexToTerminalRgba(hex: string, alpha: number): string {
@@ -37,12 +38,24 @@ const DetachedApp: React.FC<DetachedAppProps> = ({ terminalId }) => {
 
     let active = true;
     let cleanup: (() => void) | null = null;
+    let linkActivation: unknown;
+    let receivedTerminalChange = false;
+    const setLinkActivation = (terminalConfig: unknown) => {
+      linkActivation = terminalConfig !== null && typeof terminalConfig === 'object' && !Array.isArray(terminalConfig)
+        ? ('linkActivation' in terminalConfig ? terminalConfig.linkActivation : undefined)
+        : terminalConfig;
+    };
+    const unsubscribeTerminalConfig = window.terminalAPI.onTerminalConfigChanged((terminalConfig) => {
+      receivedTerminalChange = true;
+      setLinkActivation(terminalConfig);
+    });
 
     (async () => {
       const config = await window.terminalAPI.getConfig();
       if (!active || !containerRef.current) return;
       const themeConfig = config?.theme as Record<string, string> | undefined;
       const termConfig = config?.terminal as Record<string, unknown> | undefined;
+      if (!receivedTerminalChange) setLinkActivation(termConfig);
 
       const materialActive = (config as any)?.backgroundMaterial && (config as any).backgroundMaterial !== 'none';
       const bgOpacity = materialActive ? ((config as any)?.backgroundOpacity ?? 0.8) : 1;
@@ -99,9 +112,10 @@ const DetachedApp: React.FC<DetachedAppProps> = ({ terminalId }) => {
 
       const fitAddon = new FitAddon();
       term.loadAddon(fitAddon);
+      const openTerminalLink = configureTerminalLinks(term, undefined, () => linkActivation);
       // Custom URL regex: include | (pipe) in URLs (xterm.js default excludes it)
       const urlRegex = /(https?|HTTPS?):[/]{2}[^\s"'!*(){}\\\^<>`]*[^\s"':,.!?{}\\\^~\[\]`()<>]/;
-      term.loadAddon(new WebLinksAddon(undefined, { urlRegex }));
+      term.loadAddon(new WebLinksAddon((event, uri) => openTerminalLink(uri, event), { urlRegex }));
 
       // Clipboard paste/copy handling
       const pasteToPty = (text: string) => {
@@ -375,6 +389,7 @@ const DetachedApp: React.FC<DetachedAppProps> = ({ terminalId }) => {
 
     return () => {
       active = false;
+      unsubscribeTerminalConfig();
       cleanup?.();
     };
   }, [terminalId]);

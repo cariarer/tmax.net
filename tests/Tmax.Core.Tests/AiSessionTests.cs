@@ -224,19 +224,52 @@ public sealed class AiSessionTests : IDisposable
 
     private static readonly DateTimeOffset LauncherStart = new(2026, 11, 28, 10, 0, 0, TimeSpan.Zero);
 
-    private string WriteKitchen(string id, string status = "starting", int? cliPid = null, int schemaVersion = 1, string? fileId = null, string? workingDirectory = null)
+    private string WriteKitchen(string id, string status = "starting", int? cliPid = null, int schemaVersion = 1, string? fileId = null, string? workingDirectory = null,
+        string? tmaxPaneId = null, string? launchMode = null, string? worktreePath = null)
     {
         var root = Path.Combine(_dir, "live-sessions");
         Directory.CreateDirectory(root);
         File.WriteAllText(Path.Combine(root, (fileId ?? id) + ".json"), JsonSerializer.Serialize(new
         {
             schemaVersion, provider = "gizmos-kitchen", sessionId = id, name = "calm-kitchen", cwd = workingDirectory ?? _dir,
-            worktreePath = (string?)null, environment = "release", status,
+            worktreePath, tmaxPaneId, launchMode, environment = "release", status,
             startedAt = "2026-11-28T10:00:01.000Z", updatedAt = "2026-11-28T10:05:00.000Z",
             launcherProcessId = 100, launcherProcessStart = "2026-11-28T10:00:00.400Z",
             cliProcessId = cliPid, cliProcessStart = cliPid is null ? null : "2026-11-28T10:00:02.000Z",
         }));
         return root;
+    }
+
+    [Theory]
+    [InlineData("dev")]
+    [InlineData("release")]
+    public void Kitchen_registry_and_catalog_preserve_exact_terminal_launch_identity(string mode)
+    {
+        var id = Guid.NewGuid().ToString();
+        var root = WriteKitchen(id, tmaxPaneId: "pane-6", launchMode: mode, worktreePath: mode == "dev" ? _dir : null);
+        var live = Assert.Single(KitchenLiveRegistry.Read(root, _ => LauncherStart));
+        var catalog = new KitchenSessionCatalog();
+        catalog.SetFile(Live(id, "file summary"));
+        catalog.SetLiveSessions([live]);
+
+        var session = Assert.Single(catalog.Sessions());
+        Assert.Equal("pane-6", session.KitchenPaneId);
+        Assert.Equal(mode, session.KitchenMode);
+        Assert.Equal(_dir, session.KitchenWorktreePath);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("../other-pane")]
+    [InlineData("pane\n")]
+    public void Kitchen_registry_does_not_bind_legacy_or_invalid_pane_metadata(string? pane)
+    {
+        var root = WriteKitchen("session-1", tmaxPaneId: pane, launchMode: "auto", worktreePath: "relative");
+        var session = Assert.Single(KitchenLiveRegistry.Read(root, _ => LauncherStart));
+
+        Assert.Null(session.KitchenPaneId);
+        Assert.Null(session.KitchenMode);
+        Assert.Null(session.KitchenWorktreePath);
     }
 
     [Fact]
@@ -265,6 +298,104 @@ public sealed class AiSessionTests : IDisposable
         var root = WriteKitchen("session-1", status);
 
         Assert.Equal(expected, Assert.Single(KitchenLiveRegistry.Read(root, _ => LauncherStart)).Status);
+    }
+
+    [Fact]
+    public void Kitchen_goal_tracks_session_task_and_ignores_ambiguous_homes()
+    {
+        var id = Guid.NewGuid().ToString();
+        var root = WriteKitchen(id);
+        var state = Path.Combine(_dir, "homes", "release-current", "harness", "state");
+        var taskDir = Path.Combine(state, "session-task");
+        var deliveryDir = Path.Combine(state, "delivery-context");
+        var runs = Path.Combine(_dir, "homes", "release-current", ".kitchen", "runs");
+        Directory.CreateDirectory(runs);
+        File.WriteAllText(Path.Combine(runs, "run.json"),
+            JsonSerializer.Serialize(new { processId = 100, processStart = LauncherStart.UtcTicks.ToString() }));
+        Directory.CreateDirectory(taskDir);
+        Directory.CreateDirectory(deliveryDir);
+        var task = Path.Combine(taskDir, id + ".json");
+        var delivery = Path.Combine(deliveryDir, id + ".json");
+        File.WriteAllText(delivery, """{"orderId":"order","controllerId":"owner","goal":"Release"}""");
+        Assert.Equal("Release", Assert.Single(KitchenLiveRegistry.Read(root, _ => LauncherStart)).Goal);
+
+        File.WriteAllText(task, """{"title":"Build","additionalTasks":1}""");
+        Assert.Equal("Build und 1 weitere Aufgabe", Assert.Single(KitchenLiveRegistry.Read(root, _ => LauncherStart)).Goal);
+        File.WriteAllText(task, """{"title":"Review","additionalTasks":0}""");
+        Assert.Equal("Review", Assert.Single(KitchenLiveRegistry.Read(root, _ => LauncherStart)).Goal);
+
+        var other = Path.Combine(_dir, "homes", "release-old", "harness", "state", "session-task");
+        var otherRuns = Path.Combine(_dir, "homes", "release-old", ".kitchen", "runs");
+        Directory.CreateDirectory(other);
+        Directory.CreateDirectory(otherRuns);
+        File.WriteAllText(Path.Combine(otherRuns, "run.json"),
+            JsonSerializer.Serialize(new { processId = 100, processStart = LauncherStart.UtcTicks.ToString() }));
+        File.WriteAllText(Path.Combine(other, id + ".json"), """{"title":"Other","additionalTasks":0}""");
+        Assert.Null(Assert.Single(KitchenLiveRegistry.Read(root, _ => LauncherStart)).Goal);
+        File.Delete(Path.Combine(other, id + ".json"));
+        File.Delete(task);
+        File.Delete(delivery);
+        Assert.Null(Assert.Single(KitchenLiveRegistry.Read(root, _ => LauncherStart)).Goal);
+    }
+
+    [Fact]
+    public void Kitchen_history_keeps_only_minimal_metadata_without_a_session_file()
+    {
+        var id = Guid.NewGuid().ToString();
+        var metadata = Path.Combine(_dir, "completed");
+        var errors = new List<Exception>();
+        var live = Live(id, "calm-kitchen") with { Cwd = _dir, Goal = "Private task" };
+        using (var history = new KitchenSessionHistory(_dir, metadata, (_, error) => errors.Add(error)))
+        {
+            Assert.Empty(history.Read([live]));
+            var completed = Assert.Single(history.Read([]));
+            Assert.False(completed.KitchenLive);
+            Assert.Null(completed.Goal);
+        }
+
+        var json = File.ReadAllText(Path.Combine(metadata, id + ".json"));
+        Assert.DoesNotContain("Private task", json);
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal(4, document.RootElement.EnumerateObject().Count());
+        using var reopened = new KitchenSessionHistory(_dir, metadata, (_, error) => errors.Add(error));
+        Assert.Equal("calm-kitchen", Assert.Single(reopened.Read([])).Summary);
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void Kitchen_history_uses_existing_session_files_without_writing_fallback()
+    {
+        var id = Guid.NewGuid().ToString();
+        var metadata = Path.Combine(_dir, "completed");
+        var directory = Path.Combine(_dir, "user", "copilot", "session-state", id);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "workspace.yaml"),
+            $"cwd: {_dir}\nname: calm-kitchen\nuser_named: true\n");
+        var errors = new List<Exception>();
+        using var history = new KitchenSessionHistory(_dir, metadata, (_, error) => errors.Add(error));
+        history.Read([Live(id, "calm-kitchen") with { Cwd = _dir }]);
+        var completed = Assert.Single(history.Read([]));
+        Assert.Equal("calm-kitchen", completed.Summary);
+        Assert.False(completed.KitchenLive);
+        Assert.False(Directory.Exists(metadata));
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void Kitchen_catalog_publishes_end_as_a_completed_update()
+    {
+        var catalog = new KitchenSessionCatalog();
+        var updated = new List<SessionSummary>();
+        var removed = new List<string>();
+        catalog.SessionUpdated += updated.Add;
+        catalog.SessionRemoved += removed.Add;
+        var session = Live("session-1", "calm-kitchen") with { Goal = "Task" };
+        catalog.SetKitchenSessions([session], []);
+        catalog.SetKitchenSessions([], [session]);
+        var ended = Assert.Single(updated);
+        Assert.False(ended.KitchenLive);
+        Assert.Null(ended.Goal);
+        Assert.Empty(removed);
     }
 
     [Fact]

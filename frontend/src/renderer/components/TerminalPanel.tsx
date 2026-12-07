@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useCallback, useState, useReducer } from 'react';
 import ReactDOM from 'react-dom';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ILink } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { SerializeAddon } from '@xterm/addon-serialize';
@@ -15,6 +15,7 @@ import { smartUnwrapForCopy } from '../utils/smart-unwrap';
 import { detectCwdFromChunk } from '../utils/cwd-detect';
 import { MD_PATH_PATTERN } from '../utils/md-link-parser';
 import { buildSessionHoverText } from '../utils/session-tooltip';
+import { configureTerminalLinks } from '../utils/terminal-links';
 import type { AppConfig } from '../state/types';
 import { getTerminalDisplayTitle } from '../state/types';
 import '@xterm/xterm/css/xterm.css';
@@ -222,7 +223,7 @@ function ago(ts: number): string {
 
 interface DiagnosticsOverlayProps {
   terminalId: string;
-  diagRef: React.RefObject<{ keystrokeCount: number; lastKeystrokeTime: number; outputEventCount: number; lastOutputTime: number; outputBytes: number; focusEventCount: number; lastFocusTime: number }>;
+  diagRef: React.MutableRefObject<{ keystrokeCount: number; lastKeystrokeTime: number; outputEventCount: number; lastOutputTime: number; outputBytes: number; focusEventCount: number; lastFocusTime: number }>;
   mainDiag: { pid: number; writeCount: number; lastWriteTime: number; dataCount: number; lastDataTime: number; dataBytes: number } | null;
   logPath: string;
   onClose: () => void;
@@ -505,35 +506,11 @@ const TerminalPanel: React.FC<TerminalPanelProps> = ({ terminalId, floatTitleBar
     term.loadAddon(searchAddon);
     term.loadAddon(serializeAddon);
 
-    // TASK-58: xterm auto-registers an OscLinkProvider for OSC 8 hyperlinks
-    // emitted by tools like `gh auth login`. Two real-world bugs result:
-    //   (1) On click it falls through to xterm's defaultActivate, which calls
-    //       `confirm()` then `window.open()` (no URL) - in Electron our
-    //       setWindowOpenHandler denies that empty open AND our custom URL
-    //       provider's activate ALSO fires for the same visible text, so the
-    //       user sees a confirm dialog plus a stray double-fire.
-    //   (2) When a CLI emits an OSC 8 closer that the parser fails to honor,
-    //       the urlId attribute leaks across subsequent cells, so EVERY click
-    //       on any URL in that scrollback returns the original (e.g. SSO)
-    //       URI - clicks get hijacked to one URL.
-    // Our custom URL link provider below handles every visible URL uniformly,
-    // so the safe fix is to remove the built-in OscLinkProvider and let our
-    // provider be the single source of truth for URL clicks.
-    try {
-      const core = (term as unknown as { _core: { _linkProviderService?: { linkProviders?: unknown[]; _linkProviders?: unknown[] } } })._core;
-      const svc = core?._linkProviderService;
-      const arr = svc?.linkProviders || svc?._linkProviders;
-      if (Array.isArray(arr)) {
-        // OscLinkProvider is the only provider auto-registered by xterm's
-        // Terminal constructor (see node_modules/@xterm/xterm/.../Terminal.ts).
-        // Splice it out before we add our own providers.
-        arr.length = 0;
-      }
-    } catch {
-      // If xterm internals change shape, fail open - our custom provider still
-      // works, we just may see the OSC 8 issues again. A test guard below
-      // (task-58-url-real-click.spec.ts) catches that regression.
-    }
+    const openTerminalLink = configureTerminalLinks(
+      term,
+      undefined,
+      () => useTerminalStore.getState().config?.terminal?.linkActivation,
+    );
 
     // Custom multi-line URL link provider (#62): xterm's built-in WebLinksAddon
     // stops detecting wrapped URLs past a certain row count, so very long links
@@ -685,12 +662,7 @@ const TerminalPanel: React.FC<TerminalPanelProps> = ({ terminalId, floatTitleBar
           stitchedBack++;
         }
 
-        const links: Array<{
-          range: { start: { x: number; y: number }; end: { x: number; y: number } };
-          text: string;
-          activate: (e: MouseEvent, text: string) => void;
-          decorations?: { underline?: boolean; pointerCursor?: boolean };
-        }> = [];
+        const links: ILink[] = [];
 
         // Find the segment that contains a given offset in `logical`. Returns
         // (rowIdx, col) where col is 0-based within that visual row.
@@ -737,7 +709,7 @@ const TerminalPanel: React.FC<TerminalPanelProps> = ({ terminalId, floatTitleBar
               end: { x: endX, y: lineIdx0 + 1 },
             },
             text: m[0],
-            activate(_e, uri) {
+            activate(event, uri) {
               // Diagnostic counter (kept for ongoing repro of TASK-104/106).
               // Increments on every fire, even ones the dedupe drops, so
               // users can tell from DevTools whether the handler is reaching
@@ -747,21 +719,7 @@ const TerminalPanel: React.FC<TerminalPanelProps> = ({ terminalId, floatTitleBar
                   ((window as unknown as { __tmaxLinkActivates?: number }).__tmaxLinkActivates || 0) + 1;
               } catch { /* noop */ }
 
-              // Dedupe rapid duplicate fires of the same URL. xterm's
-              // linkifier sometimes invokes our activate multiple times
-              // for what is logically one click (observed: 5 fires per
-              // click on a wrapped URL). Without dedupe, Chromium's
-              // popup-block heuristic kicks in after the first window.open
-              // and silently swallows the rest, leaving the user with
-              // "first click works, second click does nothing" because
-              // the second click is actually click N+1 of a previous burst.
-              const win = window as unknown as { __tmaxLinkLast?: { uri: string; ts: number } };
-              const now = Date.now();
-              if (win.__tmaxLinkLast && win.__tmaxLinkLast.uri === uri && now - win.__tmaxLinkLast.ts < 500) {
-                return;
-              }
-              win.__tmaxLinkLast = { uri, ts: now };
-              window.open(uri, '_blank');
+              openTerminalLink(uri, event);
             },
             decorations: { underline: true, pointerCursor: true },
           });
@@ -927,13 +885,7 @@ const TerminalPanel: React.FC<TerminalPanelProps> = ({ terminalId, floatTitleBar
         }
 
         const mdRegex = new RegExp(MD_PATH_PATTERN, 'gi');
-        const links: Array<{
-          range: { start: { x: number; y: number }; end: { x: number; y: number } };
-          text: string;
-          activate: (e: MouseEvent, text: string) => void;
-          tooltip: string;
-          decorations?: { underline?: boolean; pointerCursor?: boolean };
-        }> = [];
+        const links: Array<ILink & { tooltip: string }> = [];
         let match: RegExpExecArray | null;
         while ((match = mdRegex.exec(logical)) !== null) {
           const matchedPath = match[0];

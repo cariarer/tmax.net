@@ -34,6 +34,11 @@ public sealed record SessionSummary
     public bool? Wsl { get; init; }
     public string? WslDistro { get; init; }
     public bool? Kitchen { get; init; }
+    public bool? KitchenLive { get; init; }
+    public string? KitchenPaneId { get; init; }
+    public string? KitchenMode { get; init; }
+    public string? KitchenWorktreePath { get; init; }
+    public string? Goal { get; init; }
 }
 
 public sealed record SessionList(List<SessionSummary> Sessions, int TotalEligible, bool? SqliteActive = null);

@@ -70,6 +70,7 @@ public static class DefaultConfig
         "fontSize": 14,
         "fontFamily": "CaskaydiaCove Nerd Font, CaskaydiaCove NF, Cascadia Code, Consolas, Menlo, monospace",
         "scrollback": 50000,
+        "linkActivation": "click",
         "smartUnwrapCopy": true
       },
       "copilotCommand": "copilot",

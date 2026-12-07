@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import { useTerminalStore } from '../state/terminal-store';
 import { isMac, formatKeyForPlatform } from '../utils/platform';
+import { resolveTerminalLinkActivation } from '../utils/terminal-links';
 import { THEME_PRESETS, themesEqual, type ThemePreset } from '../utils/theme-presets';
 import { DEFAULT_BINDINGS } from '../hooks/useKeybindings';
 
@@ -254,6 +255,25 @@ const TerminalSettings: React.FC = () => {
           <input type="text" className="settings-input" value={(config as any).defaultCwd || ''}
             placeholder={(window as any).platformInfo?.platform === 'win32' ? 'e.g. C:\\Projects' : 'e.g. ~/repos'}
             onChange={(e) => update({ defaultCwd: e.target.value } as any)} />
+        </SettingRow>
+      </SectionGroup>
+
+      <SectionGroup title="Links">
+        <SettingRow label="Open web links" description="Controls embedded and visible web links in terminals.">
+          <select className="settings-input" aria-label="Open web links"
+            value={resolveTerminalLinkActivation(config.terminal.linkActivation)}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (value === 'click' || value === 'modifier' || value === 'disabled') {
+                update({ terminal: { ...config.terminal, linkActivation: value } });
+              } else {
+                console.error('Invalid terminal link activation setting.');
+              }
+            }}>
+            <option value="click">Click</option>
+            <option value="modifier">{isMac ? 'Cmd+Click' : 'Ctrl+Click'}</option>
+            <option value="disabled">Disabled</option>
+          </select>
         </SettingRow>
       </SectionGroup>
 

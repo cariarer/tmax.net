@@ -116,3 +116,34 @@ public sealed class GitAndFileTests : IDisposable
         Assert.True(PathGuard.IsWithin(Path.GetPathRoot(Repo)!, Repo));
     }
 }
+
+public sealed class OsShellTests
+{
+    [Theory]
+    [InlineData("https://example.com")]
+    [InlineData("http://example.org/download.exe")]
+    [InlineData("https://example.com/download.exe?source=terminal")]
+    public void Http_urls_are_accepted_as_web_uris(string url)
+    {
+        Assert.True(OsShell.IsWebUri(url));
+    }
+
+    [Theory]
+    [InlineData("tool.exe")]
+    [InlineData("file:///tmp/tool.exe")]
+    [InlineData("ftp://example.org/tool.exe")]
+    [InlineData("javascript:alert(1)")]
+    public void Web_opening_rejects_file_paths_and_other_schemes(string path)
+    {
+        Assert.False(OsShell.OpenWebUri(path));
+    }
+
+    [Theory]
+    [InlineData("tool.exe")]
+    [InlineData("file:///tmp/tool.exe")]
+    [InlineData("ftp://example.org/tool.exe")]
+    public void Executable_file_paths_remain_blocked(string path)
+    {
+        Assert.True(OsShell.IsDangerous(path));
+    }
+}
