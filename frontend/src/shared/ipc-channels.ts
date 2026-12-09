@@ -47,6 +47,10 @@ export const IPC = {
   COPILOT_SEARCH_PROMPTS: 'copilot:searchPrompts',
   COPILOT_GET_RECENT_PROMPTS: 'copilot:getRecentPrompts',
   AI_INVALIDATE_CACHES: 'ai:invalidateCaches',
+  // Küchenpass board (kpass board snapshot) for the Sessions tab. `watch` returns the current board and renews the
+  // backend polling lease (call it periodically while the tab is visible); `updated` pushes changes.
+  KITCHEN_BOARD_WATCH: 'kitchenBoard:watch',
+  KITCHEN_BOARD_UPDATED: 'kitchenBoard:updated',
   CLAUDE_CODE_LIST_SESSIONS: 'claude-code:listSessions',
   CLAUDE_CODE_GET_SESSION: 'claude-code:getSession',
   CLAUDE_CODE_SEARCH_SESSIONS: 'claude-code:searchSessions',

@@ -334,6 +334,7 @@ const TerminalSettings: React.FC = () => {
           <input type="number" className="settings-input small" value={(config as any).oldSessionDays ?? 30}
             onChange={(e) => update({ oldSessionDays: parseInt(e.target.value) || 30 } as any)} />
         </SettingRow>
+        <KitchenRuntimeRows />
       </SectionGroup>
 
       <SectionGroup title="System">
@@ -889,5 +890,30 @@ const SettingRow: React.FC<{ label: string; description?: string; children: Reac
     {children}
   </div>
 );
+
+/** Which Küchenpass install feeds the Kitchen session cards: release (default), dev-current or a custom path. */
+const KitchenRuntimeRows: React.FC = () => {
+  const config = useTerminalStore((s) => s.config)!;
+  const update = useTerminalStore((s) => s.updateConfig);
+  return (
+    <>
+      <SettingRow label="Küchenpass runtime" description="Which Küchenpass install shows its orders on Kitchen session cards: the release home (default), dev-current, or your own kpass path. Resolved from ~/GizmosKitchen/homes/<home>/kuechenpass.">
+        <select className="settings-input" value={config.kpassRuntimeMode ?? 'release'}
+          onChange={(e) => update({ kpassRuntimeMode: e.target.value } as any)}>
+          <option value="release">release</option>
+          <option value="dev-current">dev-current</option>
+          <option value="custom">custom path</option>
+        </select>
+      </SettingRow>
+      {config.kpassRuntimeMode === 'custom' && (
+        <SettingRow label="Küchenpass path" description="kpass executable, its folder, or a Küchenpass home folder. Leading ~ is expanded.">
+          <input type="text" className="settings-input" value={config.kpassRuntimePath ?? ''}
+            placeholder="~/GizmosKitchen/homes/dev-current/kuechenpass"
+            onChange={(e) => update({ kpassRuntimePath: e.target.value } as any)} />
+        </SettingRow>
+      )}
+    </>
+  );
+};
 
 export default Settings;

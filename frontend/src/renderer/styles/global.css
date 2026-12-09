@@ -5896,6 +5896,65 @@ select.settings-input {
   font-weight: 500;
 }
 
+/* Küchenpass order line on Kitchen session cards: quiet by default, decisions and blockers stand out a little. */
+.ai-kitchen-order {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+.ai-kitchen-order-progress {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ai-kitchen-order-more { opacity: 0.7; flex-shrink: 0; }
+.ai-kitchen-order.tone-attention { color: #f9e2af; }
+.ai-kitchen-order.tone-blocked { color: #f38ba8; }
+.ai-kitchen-order.tone-done { color: #a6e3a1; }
+.ai-kitchen-env {
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+  opacity: 0.75;
+  flex-shrink: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+.ai-kitchen-hint {
+  font-size: 10px;
+  color: var(--text-secondary);
+  opacity: 0.7;
+  padding: 2px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ai-kitchen-filter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+.ai-kitchen-filter-label { opacity: 0.7; margin-right: 2px; }
+.ai-kitchen-filter-btn {
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.ai-kitchen-filter-btn:hover { border-color: var(--border-color, currentColor); }
+.ai-kitchen-filter-btn.active { border-color: currentColor; color: var(--text-primary, inherit); }
+
 .ai-session-meta {
   display: flex;
   align-items: center;

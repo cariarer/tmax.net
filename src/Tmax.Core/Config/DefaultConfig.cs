@@ -81,7 +81,9 @@ public static class DefaultConfig
       "aiSessionNotifications": true,
       "notificationExcludeStrings": [],
       "aiShimmerEnabled": true,
-      "aiSessionLoadLimit": 314
+      "aiSessionLoadLimit": 314,
+      "kpassRuntimeMode": "release",
+      "kpassRuntimePath": ""
     }
     """;
 

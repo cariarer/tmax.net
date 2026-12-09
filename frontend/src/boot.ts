@@ -2,6 +2,7 @@
 // (what the Electron preload used to expose) and then starts the original renderer.
 import { Backend } from './backend';
 import { createTerminalAPI, type PlatformInfo } from './bridge/terminal-api';
+import { createKitchenAPI } from './bridge/kitchen-api';
 import { installClipboardCapture } from './bridge/clipboard';
 import { showTerminalContextMenu } from './bridge/context-menu';
 
@@ -31,6 +32,7 @@ async function boot() {
   installClipboardCapture();
   Object.defineProperty(window, 'platformInfo', { value: Object.freeze(platformInfo) });
   Object.defineProperty(window, 'terminalAPI', { value: Object.freeze(createTerminalAPI(backend, showTerminalContextMenu)) });
+  Object.defineProperty(window, 'kitchenAPI', { value: Object.freeze(createKitchenAPI(backend)) });
   backend.on('backend:disconnected', () => {
     document.title = 'tmax.net - backend disconnected';
   });

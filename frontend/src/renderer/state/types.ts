@@ -236,6 +236,9 @@ export interface AppConfig {
   terminal: TerminalConfig;
   copilotCommand?: string;
   claudeCodeCommand?: string;
+  /** Küchenpass runtime whose `kpass board snapshot` feeds the Sessions tab: release (default), dev-current or a custom path. */
+  kpassRuntimeMode?: 'release' | 'dev-current' | 'custom';
+  kpassRuntimePath?: string;
   tabBarPosition?: 'top' | 'bottom' | 'left' | 'right';
   // Tab semantics. "flat" (default): one tab per terminal (today's
   // behavior). "workspaces": each tab is a named collection of panes

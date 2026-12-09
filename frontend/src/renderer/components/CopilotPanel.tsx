@@ -7,6 +7,8 @@ import { renderWithMdLinks } from '../utils/md-link-parser';
 import { tokenizeAnd, matchesAllTokens } from '../../shared/and-filter';
 import type { CopilotSessionSummary, CopilotSessionStatus, SessionProvider, SessionLifecycle } from '../../shared/copilot-types';
 import { detectSessionHost, stripClawpilotContext } from '../../shared/copilot-types';
+import { useKitchenSessions } from '../hooks/useKitchenSessions';
+import { KitchenBoardBar, KitchenCardLine } from './KitchenBoardParts';
 
 const MIN_WIDTH = 180;
 const MAX_WIDTH = 600;
@@ -303,6 +305,8 @@ const CopilotPanel: React.FC = () => {
   const [renaming, setRenaming] = useState<{ id: string; provider: SessionProvider; value: string } | null>(null);
   const [promptsDialog, setPromptsDialog] = useState<{ title: string; prompts: string[]; terminalId: string | null; scrollToIndex?: number } | null>(null);
   const [showRunningOnly, setShowRunningOnly] = useState(false);
+  // Küchenpass: inert (no filter, no hint, no order lines) unless a readable board is available.
+  const kitchen = useKitchenSessions(show, [copilotSessions, claudeCodeSessions]);
   // Header overflow menu (⋯) + the cleanup-low-prompts modal it triggers
   // (TASK-37 follow-up: window.prompt is a no-op in Electron, plus the
   // header was getting crowded with inline buttons - moved them here).
@@ -456,6 +460,9 @@ const CopilotPanel: React.FC = () => {
       all = all.filter((s) => s.status !== 'idle' || (s.kitchen && s.kitchenLive !== false));
     }
 
+    // Küchenpass dev/release filter: narrows Kitchen cards only.
+    all = kitchen.narrow(all);
+
     // Deduplicate by session ID
     const byId = new Map<string, CopilotSessionSummary>();
     for (const s of all) {
@@ -486,7 +493,7 @@ const CopilotPanel: React.FC = () => {
     }
 
     return sortSessions(lifecycleFiltered, openSessionIds, pinnedSessions, sortMode);
-  }, [copilotSessions, claudeCodeSessions, query, filterTab, showRunningOnly, summaryOverrides, terminals, lifecycleTab, getSessionLifecycle, openSessionIds, pinnedSessions, sortMode]);
+  }, [copilotSessions, claudeCodeSessions, query, filterTab, showRunningOnly, kitchen.narrow, summaryOverrides, terminals, lifecycleTab, getSessionLifecycle, openSessionIds, pinnedSessions, sortMode]);
 
   // TASK-163: disambiguate display labels for cwds that share a leaf folder
   // name. Computed once per visible-session-set change; consumed by both the
@@ -1232,6 +1239,8 @@ const CopilotPanel: React.FC = () => {
         </button>
       </div>
 
+      <KitchenBoardBar kitchen={kitchen} />
+
       <input
         ref={inputRef}
         className="dir-panel-search"
@@ -1424,6 +1433,7 @@ const CopilotPanel: React.FC = () => {
                 {session.goal && (
                   <div className="ai-session-subtitle" title={session.goal}>Goal: {session.goal}</div>
                 )}
+                <KitchenCardLine kitchen={kitchen} session={session} />
                 {(active || (session.kitchen && session.kitchenLive !== false)) && (
                   <div className="ai-session-status" style={{ color: STATUS_COLORS[displayStatus] }}>
                     {STATUS_LABELS[displayStatus]}

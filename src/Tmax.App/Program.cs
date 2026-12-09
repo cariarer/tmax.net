@@ -109,9 +109,7 @@ public static class Program
         // Loopback only, OS-assigned port: nothing outside this machine can reach the terminals.
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddSingleton<RpcServer>();
-        builder.Services.AddSingleton<KitchenSessionCatalog>();
-        builder.Services.AddSingleton<KitchenTerminalRequests>();
-        builder.Services.AddHostedService<KitchenLiveSessionWatcher>();
+        builder.Services.AddKitchenServices();
         builder.Services.AddMcpServer()
             .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
             .WithTools<KitchenMcpTools>();
