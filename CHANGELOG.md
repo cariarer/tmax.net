@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 (2026-12-10)
+
+- Show the Kitchen order and its progress on Kitchen session cards
+- Show the worktree and branch on Kitchen session cards; ordinary sessions also show their recorded branch
+- Click a Kitchen card's worktree to open the Worktrees panel with that worktree expanded and highlighted
+
 ## 0.2.0 (2026-11-28)
 
 - Show running Gizmo's Kitchen sessions and their status in AI Sessions
