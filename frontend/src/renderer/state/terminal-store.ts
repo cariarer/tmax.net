@@ -22,6 +22,7 @@ import { DEFAULT_WORKSPACE_ID, DEFAULT_WORKSPACE_NAME } from './types';
 import type { CopilotSessionSummary, KitchenResume } from '../../shared/copilot-types';
 import type { DiffMode } from '../../shared/diff-types';
 import type { RepoWorktrees } from '../../shared/worktree-types';
+import { findWorktreeForPath } from '../../shared/worktree-match';
 import { getAllTerminals, getTerminalEntry, getCurrentInputLine } from '../terminal-registry';
 import { confirmDialog } from '../components/AppDialog';
 import { dropComposerDraft, updateComposerDrafts } from '../utils/prompt-composer';
@@ -986,6 +987,8 @@ interface TerminalStore {
   showWorktreePanel: boolean;
   worktreeRepos: RepoWorktrees[];
   worktreeLoading: boolean;
+  // Worktree requested via revealWorktree; worktreePath is the matched listed worktree once loading resolved it.
+  worktreeHighlight: { path: string; seq: number; worktreePath?: string } | null;
   tabMenuTerminalId: TerminalId | null;
   autoColorTabs: boolean;
   showCopilotPanel: boolean;
@@ -1163,6 +1166,7 @@ interface TerminalStore {
   toggleFileExplorer: () => void;
   openFileExplorerAt: (path: string) => void;
   toggleWorktreePanel: () => void;
+  revealWorktree: (path: string) => Promise<void>;
   loadWorktrees: () => Promise<void>;
   createWorktree: (repoPath: string, branchName: string, baseBranch: string) => Promise<{ success: boolean; error?: string }>;
   deleteWorktree: (repoPath: string, worktreePath: string) => Promise<{ success: boolean; error?: string }>;
@@ -1322,6 +1326,7 @@ let _saveSessionTimer: ReturnType<typeof setTimeout> | null = null;
 const SAVE_SESSION_DEBOUNCE_MS = 300;
 // Monotonically increasing counter to detect stale loadWorktrees() calls
 let _loadWorktreesSeq = 0;
+let _revealWorktreeSeq = 0;
 // TASK-163: timestamp of the most recent saveSession() the renderer issued.
 // The SESSION_FILE_CHANGED watcher in main fires on every disk write
 // (including the renderer's own). When the broadcast arrives within
@@ -1409,6 +1414,7 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   showWorktreePanel: false,
   worktreeRepos: [] as RepoWorktrees[],
   worktreeLoading: false,
+  worktreeHighlight: null,
   autoColorTabs: true,
   showCopilotPanel: false,
   aiSessionHighlightRequest: 0,
@@ -3301,16 +3307,34 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
   // ── Worktree panel actions ────────────────────────────────────────
   toggleWorktreePanel: () => {
     const wasShowing = get().showWorktreePanel;
-    set({ showWorktreePanel: !wasShowing });
+    set(wasShowing ? { showWorktreePanel: false, worktreeHighlight: null } : { showWorktreePanel: true });
     if (!wasShowing) {
       get().loadWorktrees();
     }
   },
 
+  revealWorktree: async (path: string) => {
+    const seq = ++_revealWorktreeSeq;
+    set({ showWorktreePanel: true, worktreeHighlight: { path, seq } });
+    await get().loadWorktrees();
+    if (get().worktreeHighlight?.seq !== seq) return;
+    const match = findWorktreeForPath(get().worktreeRepos, path, (window as any).platformInfo?.platform === 'win32');
+    if (!match) {
+      set({ worktreeHighlight: null });
+      get().addToast(`Worktree not found: ${path}`);
+      return;
+    }
+    set((state) => ({
+      worktreeHighlight: { path, seq, worktreePath: match.worktree.path },
+      worktreeRepos: state.worktreeRepos.map((r) => (r.gitRoot === match.gitRoot ? { ...r, isExpanded: true } : r)),
+    }));
+  },
+
   loadWorktrees: async () => {
     const seq = ++_loadWorktreesSeq;
-    const { favoriteDirs, recentDirs } = get();
-    const allDirs = [...new Set([...favoriteDirs, ...recentDirs])];
+    const { favoriteDirs, recentDirs, worktreeHighlight } = get();
+    // A revealed worktree's repo stays listed even when it is neither a favorite nor a recent directory.
+    const allDirs = [...new Set([...favoriteDirs, ...recentDirs, ...(worktreeHighlight ? [worktreeHighlight.path] : [])])];
     if (allDirs.length === 0) {
       set({ worktreeRepos: [], worktreeLoading: false });
       return;

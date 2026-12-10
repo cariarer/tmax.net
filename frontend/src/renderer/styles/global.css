@@ -5891,6 +5891,23 @@ select.settings-input {
   font-family: 'Cascadia Code', 'Consolas', monospace;
 }
 
+.ai-session-worktree-link {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-session-worktree-link:hover,
+.ai-session-worktree-link:focus-visible {
+  opacity: 1;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 .ai-session-status {
   font-size: 10px;
   font-weight: 500;
@@ -6549,6 +6566,12 @@ select.settings-input {
 
 .wt-worktree-item:hover {
   border-color: var(--focus-border);
+}
+
+.wt-worktree-item.highlighted {
+  border-color: var(--focus-border);
+  background: rgba(var(--rgb-accent), 0.15);
+  box-shadow: 0 0 0 1px var(--focus-border);
 }
 
 .wt-worktree-header {

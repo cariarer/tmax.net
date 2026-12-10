@@ -499,7 +499,10 @@ const CopilotPanel: React.FC = () => {
   // name. Computed once per visible-session-set change; consumed by both the
   // group header and the per-row cwd subtitle. Falls back to shortPath when
   // a cwd isn't in the map (defensive; map should be exhaustive).
-  const cwdDisambig = useMemo(() => buildCwdDisambig(filtered.map((s) => s.cwd)), [filtered]);
+  const cwdDisambig = useMemo(
+    () => buildCwdDisambig(filtered.flatMap((s) => [s.cwd, s.kitchenWorktreePath])),
+    [filtered],
+  );
   const cwdLabel = (cwd: string | undefined): string => {
     if (!cwd) return '';
     return cwdDisambig.get(cwd) ?? shortPath(cwd);
@@ -1301,6 +1304,7 @@ const CopilotPanel: React.FC = () => {
         {displayList.slice(0, renderLimit).map((session, index) => {
           const title = getTitle(session);
           const subtitle = getSubtitle(session);
+          const workspacePath = session.kitchen ? session.kitchenWorktreePath || session.cwd : session.cwd;
           const isOpen = openSessionIds.has(session.id);
           // TASK-220: only treat a session as running (pulsing dot, status
           // text, running highlight) when it's non-idle AND live in tmax.
@@ -1427,8 +1431,28 @@ const CopilotPanel: React.FC = () => {
                   )}
                   {time && <span className="ai-session-time">{time}</span>}
                 </div>
-                {session.cwd && (
-                  <div className="ai-session-cwd" title={session.cwd}>{cwdLabel(session.cwd)}</div>
+                {workspacePath && (session.kitchen ? (
+                  <button
+                    type="button"
+                    className="ai-session-cwd ai-session-worktree-link"
+                    title={`Show in Worktrees panel: ${workspacePath}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void useTerminalStore.getState().revealWorktree(workspacePath);
+                    }}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  >
+                    Worktree: {cwdLabel(workspacePath)}
+                  </button>
+                ) : (
+                  <div className="ai-session-cwd" title={workspacePath}>
+                    {cwdLabel(workspacePath)}
+                  </div>
+                ))}
+                {(session.kitchen || session.branch) && (
+                  <div className="ai-session-subtitle" title={session.branch || 'Branch metadata unavailable'}>
+                    Branch: {session.branch || 'unknown'}
+                  </div>
                 )}
                 {session.goal && (
                   <div className="ai-session-subtitle" title={session.goal}>Goal: {session.goal}</div>

@@ -25,6 +25,8 @@ const WorktreePanel: React.FC = () => {
   const show = useTerminalStore((s) => s.showWorktreePanel);
   const repos = useTerminalStore((s) => s.worktreeRepos);
   const loading = useTerminalStore((s) => s.worktreeLoading);
+  const highlight = useTerminalStore((s) => s.worktreeHighlight);
+  const highlightedItemRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const [resizing, setResizing] = useState(false);
   const [createModal, setCreateModal] = useState<CreateWorktreeModal | null>(null);
@@ -39,6 +41,10 @@ const WorktreePanel: React.FC = () => {
       if (up) window.removeEventListener('mouseup', up);
     };
   }, []);
+
+  useEffect(() => {
+    if (highlight?.worktreePath) highlightedItemRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [highlight?.seq, highlight?.worktreePath]);
 
   const handleResizeStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -202,57 +208,66 @@ const WorktreePanel: React.FC = () => {
                 {repo.error && repo.worktrees.length === 0 && (
                   <div className="wt-panel-empty wt-repo-error-msg">⚠ {repo.error}</div>
                 )}
-                {repo.worktrees.map((wt) => (
-                  <div key={wt.path} className="wt-worktree-item" title={wt.path}>
-                    <div className="wt-worktree-header">
-                      <span>{wt.isWorktree ? '🌿' : '📂'}</span>
-                      <span className="wt-worktree-branch">{branchLabel(wt)}</span>
-                      {wt.locked && <span title="Locked">🔒</span>}
-                    </div>
-                    <div className="wt-worktree-path">{wt.path}</div>
-                    {wt.createdAt && (
-                      <div className="wt-worktree-time">created {formatDate(wt.createdAt)}</div>
-                    )}
-                    <div className="wt-worktree-actions">
-                      <button
-                        className="wt-action-btn"
-                        onClick={() => cdToWorktree(wt.path)}
-                        title="cd to this worktree"
-                      >
-                        ▶ cd
-                      </button>
-                      <button
-                        className="wt-action-btn"
-                        onClick={() => useTerminalStore.getState().openFileExplorerAt(wt.path)}
-                        title="Open in tmax Explorer (toggle)"
-                        aria-label="Open in tmax Explorer"
-                      >
-                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M2 3h5l1.5 2H14v8H2z" />
-                          <path d="M5 8h7M5 11h5" />
-                        </svg>
-                      </button>
-                      <button
-                        className="wt-action-btn"
-                        onClick={() => openFolder(wt.path)}
-                        title="Open in OS Explorer"
-                        aria-label="Open in OS Explorer"
-                      >
-                        📂
-                      </button>
-                      {wt.isWorktree && (
-                        <button
-                          className="wt-action-btn wt-action-danger"
-                          onClick={() => handleDeleteWorktree(repo.gitRoot, wt.path)}
-                          title="Delete Worktree"
-                          aria-label="Delete Worktree"
-                        >
-                          🗑
-                        </button>
+                {repo.worktrees.map((wt) => {
+                  const highlighted = highlight?.worktreePath === wt.path;
+                  return (
+                    <div
+                      key={wt.path}
+                      ref={highlighted ? highlightedItemRef : undefined}
+                      className={`wt-worktree-item${highlighted ? ' highlighted' : ''}`}
+                      aria-current={highlighted ? 'true' : undefined}
+                      title={wt.path}
+                    >
+                      <div className="wt-worktree-header">
+                        <span>{wt.isWorktree ? '🌿' : '📂'}</span>
+                        <span className="wt-worktree-branch">{branchLabel(wt)}</span>
+                        {wt.locked && <span title="Locked">🔒</span>}
+                      </div>
+                      <div className="wt-worktree-path">{wt.path}</div>
+                      {wt.createdAt && (
+                        <div className="wt-worktree-time">created {formatDate(wt.createdAt)}</div>
                       )}
+                      <div className="wt-worktree-actions">
+                        <button
+                          className="wt-action-btn"
+                          onClick={() => cdToWorktree(wt.path)}
+                          title="cd to this worktree"
+                        >
+                          ▶ cd
+                        </button>
+                        <button
+                          className="wt-action-btn"
+                          onClick={() => useTerminalStore.getState().openFileExplorerAt(wt.path)}
+                          title="Open in tmax Explorer (toggle)"
+                          aria-label="Open in tmax Explorer"
+                        >
+                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M2 3h5l1.5 2H14v8H2z" />
+                            <path d="M5 8h7M5 11h5" />
+                          </svg>
+                        </button>
+                        <button
+                          className="wt-action-btn"
+                          onClick={() => openFolder(wt.path)}
+                          title="Open in OS Explorer"
+                          aria-label="Open in OS Explorer"
+                        >
+                          📂
+                        </button>
+                        {wt.isWorktree && (
+                          <button
+                            className="wt-action-btn wt-action-danger"
+                            onClick={() => handleDeleteWorktree(repo.gitRoot, wt.path)}
+                            title="Delete Worktree"
+                            aria-label="Delete Worktree"
+                          >
+                            🗑
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
